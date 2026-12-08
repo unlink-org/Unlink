@@ -1,5 +1,9 @@
 <div align="center">
-<img src="assets/WideLogo.png" width="400" alt="Unlink logo">
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="assets/WideLogoLight.png">
+  <source media="(prefers-color-scheme: light)" srcset="assets/WideLogoDark.png">
+  <img alt="Unlink logo" src="assets/WideLogoDark.png" width="400">
+</picture>
 <hr>
 
 ### Your Quest. Your PC. An open source way to connect them.

@@ -1,14 +1,15 @@
 <div align="center">
-
+<img src="assets/WideLogo.png" width="600" alt="Unlink logo">
+  
 # Unlink
 
 ### Your Quest. Your PC. An open source way to connect them.
 
 An independent, open source reimplementation of the PC server of **Meta Quest Air Link**.
 
-[![Status: experimental](https://img.shields.io/badge/status-early%20prototype-f59e0b?style=flat-square)](#where-things-stand)
-[![Quest 3: tested](https://img.shields.io/badge/Quest%203-tested-7c3aed?style=flat-square)](#where-things-stand)
-[![Windows: prototype](https://img.shields.io/badge/Windows-prototype-0078d4?style=flat-square)](#where-things-stand)
+![Status: experimental](https://img.shields.io/badge/status-early%20prototype-f59e0b?style=flat-square)
+![Quest 3: tested](https://img.shields.io/badge/Quest%203-tested-7c3aed?style=flat-square)
+![Windows: prototype](https://img.shields.io/badge/Windows-prototype-0078d4?style=flat-square)
 [![License: MIT](https://img.shields.io/badge/license-MIT-22c55e?style=flat-square)](LICENSE)
 
 [The idea](#the-idea) · [Where things stand](#where-things-stand) · [Roadmap](#whats-next) · [Get involved](#get-involved)
@@ -23,9 +24,13 @@ We want to make the Quest's native wireless PC VR connection something the commu
 
 The long-term plan is a **Rust server** with an **OpenVR driver**. Right now, the working research prototype is mostly Python, with an experimental C++ SteamVR driver.
 
-```text
-Quest headset  ⇄  Unlink server  ⇄  OpenVR driver  ⇄  SteamVR
+```mermaid
+flowchart LR
+    A[Quest Headset] <-->|Air Link Protocol| B[Unlink Server]
+    B <-->|IPC| C[OpenVR Driver]
+    C <--> D[SteamVR]
 ```
+
 
 ## Where things are
 

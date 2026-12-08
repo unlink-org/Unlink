@@ -1,7 +1,6 @@
 <div align="center">
-<img src="assets/WideLogo.png" width="600" alt="Unlink logo">
-  
-# Unlink
+<img src="assets/WideLogo.png" width="400" alt="Unlink logo">
+<hr>
 
 ### Your Quest. Your PC. An open source way to connect them.
 
@@ -16,7 +15,6 @@ An independent, open source reimplementation of the PC server of **Meta Quest Ai
 
 </div>
 
----
 
 ## The idea
 

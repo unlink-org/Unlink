@@ -1,2 +1,66 @@
+<div align="center">
+
 # Unlink
-Open source Rust implementation of Meta Quest Air Link using its native protocol
+
+### Your Quest. Your PC. An open source way to connect them.
+
+An independent, open source reimplementation of the PC server of **Meta Quest Air Link**.
+
+[![Status: experimental](https://img.shields.io/badge/status-early%20prototype-f59e0b?style=flat-square)](#where-things-stand)
+[![Quest 3: tested](https://img.shields.io/badge/Quest%203-tested-7c3aed?style=flat-square)](#where-things-stand)
+[![Windows: prototype](https://img.shields.io/badge/Windows-prototype-0078d4?style=flat-square)](#where-things-stand)
+[![License: MIT](https://img.shields.io/badge/license-MIT-22c55e?style=flat-square)](LICENSE)
+
+[The idea](#the-idea) · [Where things stand](#where-things-stand) · [Roadmap](#whats-next) · [Get involved](#get-involved)
+
+</div>
+
+---
+
+## The idea
+
+We want to make the Quest's native wireless PC VR connection something the community can understand, build on, and improve. Unlink is being built from the ground up to speak the Air Link protocol on the PC and connect the headset to SteamVR.
+
+The long-term plan is a **Rust server** with an **OpenVR driver**. Right now, the working research prototype is mostly Python, with an experimental C++ SteamVR driver.
+
+```text
+Quest headset  ⇄  Unlink server  ⇄  OpenVR driver  ⇄  SteamVR
+```
+
+## Where things are
+
+**This is real, but it is very early.** Unlink is not ready to replace your everyday VR setup, and there is no supported release or installation guide yet.
+
+On a Quest 3, the prototype has paired through the headset's native Link interface, streamed a SteamVR scene to the headset, and shown tracked head and controller movement. One test reached roughly **72 frames per second**. Seeing SteamVR through our own implementation is a huge milestone—and there's still a lot to fix.
+
+| Area | Current state |
+| --- | --- |
+| **Pairing & connection** | A Quest 3 can connect; pairing is not reliably retained across server restarts. |
+| **SteamVR video** | Real frames reach the headset, but image quality, latency, and stability need work. |
+| **Tracking** | Head and controller poses flow into SteamVR; calibration and prediction need work. |
+| **Controller input** | A right-trigger mapping is being tested. Other controls and haptics are unfinished. |
+| **Compatibility** | Quest 3 on Windows has been tested. Other headsets and configurations need validation. |
+
+The public repository is currently an initial project snapshot. The local research prototype is not yet available here as a runnable release.
+
+## What's next
+
+- **Make the controllers useful:** triggers, grips, buttons, thumbsticks, and haptics.
+- **Make the stream feel good:** better image quality, lower latency, accurate headset calibration, and reliable frame delivery.
+- **Make connections stick:** persistent pairing, reconnects, and useful error handling.
+- **Build the Rust server:** carry the verified protocol and streaming work into the long-term implementation.
+- **Get ready for real use:** test more headsets and SteamVR applications, then make setup repeatable.
+
+## Get involved
+
+Unlink has been researched and built with significant help from **AI tools**. We're being open about that because the work still needs people to question assumptions, review the code, test it on real hardware, and help decide where it goes next.
+
+**Human and AI-assisted contributors are welcome.** Whether you enjoy reverse engineering, Rust, VR, testing, documentation, or finding the bug everyone else missed, we'd love your help. Contributions should be reviewed and tested, however they were made.
+
+Found something interesting? [Open an issue](https://github.com/unlink-org/Unlink/issues). Please keep private keys, certificates, packet captures, and personal device identifiers out of public reports.
+
+## License
+
+Unlink is available under the [MIT License](LICENSE).
+
+<sub>Unlink is an independent project and is not affiliated with or endorsed by Meta or Valve.</sub>

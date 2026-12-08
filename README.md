@@ -15,7 +15,7 @@ An independent, open source reimplementation of the PC server of **Meta Quest Ai
 ![Windows: prototype](https://img.shields.io/badge/Windows-prototype-0078d4?style=flat-square)
 [![License: MIT](https://img.shields.io/badge/license-MIT-22c55e?style=flat-square)](LICENSE)
 
-[The idea](#the-idea) · [Where things stand](#where-things-are) · [Roadmap](#whats-next) · [Get involved](#get-involved)
+[The idea](#the-idea) · [Where things are](#where-things-are) · [Roadmap](#whats-next) · [Get involved](#get-involved)
 
 </div>
 

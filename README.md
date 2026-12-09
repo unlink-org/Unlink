@@ -60,14 +60,24 @@ The public repository is currently an initial project snapshot. The local resear
 
 ## Get involved
 
-Unlink has been researched and built with significant help from **AI tools**. We're being open about that because the work still needs people to question assumptions, review the code, test it on real hardware, and help decide where it goes next.
-
-**Human and AI-assisted contributors are welcome.** Whether you enjoy reverse engineering, Rust, VR, testing, documentation, or finding the bug everyone else missed, we'd love your help. Contributions should be reviewed and tested, however they were made.
+**Human and AI-assisted contributors are welcome.** Whether you enjoy reverse engineering, Rust, VR, testing, documentation, or finding the bug everyone else missed, we'd love your help. Contributions should be reviewed and tested on real hardware, however they were made.
 
 Found something interesting? [Open an issue](https://github.com/unlink-org/Unlink/issues). Please keep private keys, certificates, packet captures, and personal device identifiers out of public reports.
 
-## License
+### AI Use
+
+To be upfront about it, Unlink is researched and built with heavy assistance from **AI coding agents** (such as Codex and Claude). Because AI generated C++ and Rust code can contain hallucinations:
+- **Tested on hardware:** Everything is verified against real personal Quest hardware.
+- **Extra scrutiny is welcome:** If you spot an unverified offset or memory safety issue, please flag it in an issue or PR.
+
+## License & Disclaimer
 
 Unlink is available under the [MIT License](LICENSE).
 
-<sub>Unlink is an independent project and is not affiliated with or endorsed by Meta or Valve.</sub>
+**Disclaimer:**
+- **Independent project:** Unlink is an independent, community-driven clean-room reimplementation and is not affiliated with, authorized, maintained, or endorsed by Meta Platforms, Inc. or Valve Corporation. All product names, trademarks, and registered trademarks are property of their respective owners.
+- **Use at your own risk:** This is experimental, early-stage software that interacts with VR drivers and network protocols. It is provided "as is" without warranty of any kind—use it at your own risk.
+
+<div align="center">
+  <img alt="Unlink logo" src="assets/Logo.png" width="100">
+</div>

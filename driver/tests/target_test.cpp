@@ -16,6 +16,7 @@ static int failures = 0;
     } while (0)
 
 static bool parse(const char* s, LinkTarget& t) { return parse_target(s, std::strlen(s), t); }
+[[maybe_unused]] static int hint(const char* s, const char* key) { return parse_hint(s, std::strlen(s), key); }
 
 int main() {
     LinkTarget t;
@@ -33,6 +34,10 @@ int main() {
     CHECK(!parse("port=5000\n", bad));
     CHECK(!parse("", bad));
 
+    CHECK(hint("port=1\nfps=120\neye_width=2064\n", "fps") == 120);
+    CHECK(hint("port=1\nfps=120\neye_width=2064\n", "eye_width") == 2064);
+    CHECK(hint("port=1\nfps=120\n", "bitrate_mbps") == -1);
+    CHECK(hint("fps=12x\n", "fps") == -1);
     if (failures == 0) std::puts("target_test: ok");
     return failures == 0 ? 0 : 1;
 }

@@ -97,6 +97,34 @@ bool parse_target(const char* text, size_t len, LinkTarget& out) {
     return have_port && have_token;
 }
 
+int parse_hint(const char* text, size_t len, const char* key) {
+    const std::string prefix = std::string(key) + "=";
+    size_t i = 0;
+    while (i < len) {
+        size_t e = i;
+        while (e < len && text[e] != '\n' && text[e] != '\r') ++e;
+        const std::string line(text + i, e - i);
+        i = e + 1;
+        if (line.rfind(prefix, 0) != 0) continue;
+        const std::string v = line.substr(prefix.size());
+        if (v.empty() || v.size() > 6) return -1;
+        int n = 0;
+        for (char c : v) {
+            if (c < '0' || c > '9') return -1;
+            n = n * 10 + (c - '0');
+        }
+        return n;
+    }
+    return -1;
+}
+
+int server_hint(const char* key) {
+    const std::string path = link_file_path();
+    std::string text;
+    if (path.empty() || !read_file(path, text)) return -1;
+    return parse_hint(text.data(), text.size(), key);
+}
+
 void LinkClient::start() {
     if (thread_.joinable()) return;
     stop_ = false;

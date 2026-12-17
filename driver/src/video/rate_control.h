@@ -16,10 +16,11 @@ namespace ulnk::video {
 // Largest picture that is sent: under the 262,140-byte frame payload limit with room to spare.
 constexpr size_t kMaxPicture = 255000;
 
-// The average bit rate at which pictures still have headroom for peaks: an average picture of
-// 0.6 of the limit. (The official client's largest pictures are 1.4 to 1.9 times its median.)
+// The highest average bit rate that is asked for: an average picture of 0.84 of the limit, about
+// 123 Mb/s at 72 Hz and 205 Mb/s at 120 Hz. That leaves little room for peaks; the controller
+// below backs off as soon as a scene produces them.
 inline uint32_t fitting_bitrate_kbps(uint32_t requested_kbps, uint32_t fps) {
-    const uint64_t cap = uint64_t(kMaxPicture) * 6 / 10 * 8 * (fps ? fps : 72) / 1000;
+    const uint64_t cap = uint64_t(kMaxPicture) * 84 / 100 * 8 * (fps ? fps : 72) / 1000;
     return uint32_t((std::min<uint64_t>)(requested_kbps, cap));
 }
 
@@ -32,9 +33,9 @@ inline uint32_t vbv_buffer_bytes(uint32_t bitrate_kbps, uint32_t fps) {
 
 class RateController {
 public:
-    static constexpr size_t kTarget = 190000;   // where a too-large picture is steered to
-    static constexpr size_t kNear = 225000;     // above this the rate drops before anything is lost
-    static constexpr size_t kComfort = 165000;  // below this the rate may climb
+    static constexpr size_t kTarget = 200000;   // where a too-large picture is steered to
+    static constexpr size_t kNear = 242000;     // above this the rate drops before anything is lost
+    static constexpr size_t kComfort = 222000;  // below this the rate may climb
     static constexpr uint32_t kMinKbps = 5000;
 
     RateController(uint32_t requested_kbps, uint32_t fps)

@@ -31,12 +31,15 @@ namespace ulnk::video {
 class VirtualDisplay final : public vr::IVRVirtualDisplay {
 public:
     using LogFn = std::function<void(const char*)>;
-    // `head_for_frame(extra_age_ns)` returns the head pose the compositor rendered with. The
-    // argument is how long ago Present() was entered: the pose is looked up as of that moment, so
-    // time spent copying the picture does not shift it. Echoed in each frame so the headset can
-    // reproject (docs/driver-link.md).
-    VirtualDisplay(link::LinkClient& link, std::function<link::HeadEntry(uint64_t extra_age_ns)> head_for_frame,
-                   uint32_t fps, uint32_t bitrate_kbps, LogFn log);
+    // The head pose a picture was rendered with, echoed in its frame so the headset can reproject
+    // (docs/driver-link.md). It takes two steps: when Present() is entered SteamVR has not yet
+    // published the frame timing entry for that picture, so `frame_mark()` notes the newest entry
+    // there, and `head_for_frame(mark, age_ns)` is called from the worker once the picture is
+    // encoded, to read the entry after it. `age_ns` is how long ago Present() was entered.
+    using MarkFn = std::function<uint32_t()>;
+    using PoseFn = std::function<link::HeadEntry(uint32_t mark, uint64_t age_ns)>;
+    VirtualDisplay(link::LinkClient& link, MarkFn frame_mark, PoseFn head_for_frame, uint32_t fps,
+                   uint32_t bitrate_kbps, LogFn log);
     ~VirtualDisplay();
 
     // Creates the D3D11 device and returns its adapter LUID (SteamVR renders on this adapter).
@@ -57,9 +60,10 @@ public:
     }
     Stats stats() const;
     // Call before Prepare().
-    void set_encoder_options(bool intra_only, uint32_t min_qp) {
+    void set_encoder_options(bool intra_only, uint32_t min_qp, int quality_vs_speed) {
         intra_only_ = intra_only;
         min_qp_ = min_qp;
+        quality_vs_speed_ = quality_vs_speed;
     }
 
 private:
@@ -71,7 +75,7 @@ private:
         D3D11_TEXTURE2D_DESC desc{};
         State state = State::Free;
         uint64_t frame_id = 0, order = 0;
-        link::HeadEntry pose;
+        uint32_t mark = 0;        // newest frame timing entry when Present() was entered
         uint64_t entered_ns = 0;  // Present() was entered
         uint64_t ready_ns = 0;    // the copy finished
     };
@@ -81,7 +85,8 @@ private:
     bool ensure_encoder(const D3D11_TEXTURE2D_DESC& desc);
 
     link::LinkClient& link_;
-    std::function<link::HeadEntry(uint64_t)> head_for_frame_;
+    MarkFn frame_mark_;
+    PoseFn head_for_frame_;
     uint32_t fps_, bitrate_kbps_;
     LogFn log_;
 
@@ -103,6 +108,7 @@ private:
     bool config_sent_ = false;
     bool intra_only_ = true;
     uint32_t min_qp_ = 36;
+    int quality_vs_speed_ = 0;
     bool need_keyframe_ = true;
     RateController rate_;
     uint32_t applied_kbps_ = 0, logged_kbps_ = 0;

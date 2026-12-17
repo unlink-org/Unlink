@@ -6,10 +6,10 @@
 
 namespace ulnk::video {
 
-VirtualDisplay::VirtualDisplay(link::LinkClient& link, std::function<link::HeadEntry(uint64_t)> head_for_frame,
+VirtualDisplay::VirtualDisplay(link::LinkClient& link, MarkFn frame_mark, PoseFn head_for_frame,
                                uint32_t fps, uint32_t bitrate_kbps, LogFn log)
     : link_(link),
-      head_for_frame_(std::move(head_for_frame)),
+      frame_mark_(std::move(frame_mark)), head_for_frame_(std::move(head_for_frame)),
       fps_(fps ? fps : 72),
       bitrate_kbps_(bitrate_kbps),
       log_(std::move(log)),
@@ -59,6 +59,7 @@ bool VirtualDisplay::Prepare(uint64_t& luid) {
 
 void VirtualDisplay::Present(const vr::PresentInfo_t* info, uint32_t info_size) {
     const uint64_t entered = now_ns();
+    const uint32_t mark = frame_mark_ ? frame_mark_() : 0;
     ++presents_;
     if (!info || info_size < sizeof(vr::PresentInfo_t) || !device_) {
         ++failed_;
@@ -122,10 +123,9 @@ void VirtualDisplay::Present(const vr::PresentInfo_t* info, uint32_t info_size) 
     context_->CopyResource(slot->texture.Get(), it->second.Get());
     keyed->ReleaseSync(0);
     slot->frame_id = info->nFrameId;
+    slot->mark = mark;
     slot->entered_ns = entered;
     slot->ready_ns = now_ns();
-    // The pose as of the moment the compositor handed the picture over, not as of now.
-    slot->pose = head_for_frame_ ? head_for_frame_(slot->ready_ns - entered) : link::HeadEntry{};
     slot->order = ++order_;
     slot->state = State::Pending;
     ++copied_;
@@ -184,6 +184,7 @@ bool VirtualDisplay::ensure_encoder(const D3D11_TEXTURE2D_DESC& desc) {
     params.bitrate_kbps = applied_kbps_;
     params.intra_only = intra_only_;
     params.min_qp = min_qp_;
+    params.quality_vs_speed = quality_vs_speed_;
     std::string reason;
     encoder_ = make_encoder(device_.Get(), params, reason);
     {
@@ -289,7 +290,7 @@ void VirtualDisplay::worker() {
                 link::FrameMsg frame;
                 frame.id = slot->frame_id;
                 frame.keyframe = out.keyframe;
-                frame.render_pose = slot->pose;
+                if (head_for_frame_) frame.render_pose = head_for_frame_(slot->mark, now_ns() - slot->entered_ns);
                 // Where the time went, for the server's latency summary (durations only: the two
                 // processes do not share a clock).
                 const uint64_t sending = now_ns();

@@ -325,9 +325,15 @@ public:
             return vr::VRInitError_None;
         }
 
-        uint32_t fps = uint32_t(vr::VRSettings()->GetInt32("driver_unlink", "fps"));
+        // What the server was started with (--refresh-hz, --video-mbps, --eye-size) wins over the
+        // SteamVR settings.
+        const auto option = [](const char* key) {
+            const int hint = ulnk::link::server_hint(key);
+            return hint >= 0 ? hint : int(vr::VRSettings()->GetInt32("driver_unlink", key));
+        };
+        uint32_t fps = uint32_t(option("fps"));
         if (fps < 30 || fps > 144) fps = 72;
-        uint32_t mbps = uint32_t(vr::VRSettings()->GetInt32("driver_unlink", "bitrate_mbps"));
+        uint32_t mbps = uint32_t(option("bitrate_mbps"));
         if (mbps < 5 || mbps > 500) mbps = 100;
         fps_ = fps;
         g_fps = fps;
@@ -337,8 +343,8 @@ public:
             // Picture size per eye, rounded to the encoder's 16-pixel blocks. The headset's panel is
             // 2064x2208 per eye; larger pictures cost GPU time and need predicted frames to fit the
             // 262,140-byte frame limit.
-            int ew = vr::VRSettings()->GetInt32("driver_unlink", "eye_width");
-            int eh = vr::VRSettings()->GetInt32("driver_unlink", "eye_height");
+            int ew = option("eye_width");
+            int eh = option("eye_height");
             if (ew < 640 || ew > 4096) ew = 960;
             if (eh < 640 || eh > 4096) eh = 1088;
             g_eye_w = uint32_t(ew + 8) / 16 * 16;
@@ -369,7 +375,8 @@ public:
         right_motion_.set_alpha(alpha);
         link_.start();
         display_ = std::make_unique<ulnk::video::VirtualDisplay>(
-            link_, [this](uint64_t extra_age_ns) { return head_for_frame(extra_age_ns); }, fps, mbps * 1000, [](const char* m) { log(m); });
+            link_, [this] { return frame_mark(); },
+            [this](uint32_t mark, uint64_t age_ns) { return head_for_frame(mark, age_ns); }, fps, mbps * 1000, [](const char* m) { log(m); });
         {
             // 1 keeps every picture a keyframe (verified); 0 allows predicted pictures, far more
             // efficient but unverified against the headset. min_qp is the quality floor that keeps
@@ -377,7 +384,8 @@ public:
             const int intra = vr::VRSettings()->GetInt32("driver_unlink", "intra_only");
             int qp = vr::VRSettings()->GetInt32("driver_unlink", "min_qp");
             if (qp < 0 || qp > 51) qp = 36;
-            display_->set_encoder_options(intra != 0, uint32_t(qp));
+            display_->set_encoder_options(intra != 0, uint32_t(qp),
+                                          int(setting_float("encoder_speed", 0.f, -1.f, 100.f)));
         }
         uint64_t luid = 0;
         if (!display_->Prepare(luid)) {
@@ -442,20 +450,52 @@ public:
     void LeaveStandby() override {}
 
 private:
-    // The head pose of the picture being presented, echoed with it so the headset can reproject.
-    // SteamVR's newest frame timing entry belongs to that picture and holds the pose the app
-    // rendered with (checked against a test app that encodes its frame number in the picture);
-    // RenderMatch turns that back into the headset sample it came from.
-    // The estimate from `render_pose_age_ms` is only the fallback.
-    ulnk::link::HeadEntry head_for_frame(uint64_t extra_age_ns) {
+    // The newest frame timing entry, noted when a picture reaches Present() (0: none).
+    uint32_t frame_mark() {
         vr::Compositor_FrameTiming timing{};
         timing.m_nSize = sizeof(timing);
-        const bool have_timing = exact_pose_ && vr::VRServerDriverHost()->GetFrameTimings(&timing, 1) >= 1 &&
-                                 timing.m_HmdPose.bPoseIsValid;
+        if (!exact_pose_ || vr::VRServerDriverHost()->GetFrameTimings(&timing, 1) < 1) return 0;
+        return timing.m_nFrameIndex;
+    }
+
+    // The frame timing entry that follows `mark`, waiting for SteamVR to publish it. It normally
+    // appears a few milliseconds before the next Present(), usually while we are still encoding.
+    bool timing_after(uint32_t mark, int64_t entered_ns, vr::Compositor_FrameTiming& out) {
+        const int64_t deadline = entered_ns + int64_t(1e9 / double(g_fps)) + 4'000'000;
+        for (;;) {
+            vr::Compositor_FrameTiming recent[4]{};
+            for (auto& t : recent) t.m_nSize = sizeof(t);
+            const uint32_t n = vr::VRServerDriverHost()->GetFrameTimings(recent, 4);
+            for (uint32_t i = 0; i < n && i < 4; ++i)
+                if (recent[i].m_nFrameIndex == mark + 1) {
+                    out = recent[i];
+                    return out.m_HmdPose.bPoseIsValid;
+                }
+            if (int64_t(steady_ns()) >= deadline || !running_.load()) return false;
+            LARGE_INTEGER due;
+            due.QuadPart = -5000;  // 0.5 ms
+            if (wait_timer_ && SetWaitableTimer(wait_timer_, &due, 0, nullptr, nullptr, FALSE))
+                WaitForSingleObject(wait_timer_, 5);
+            else
+                Sleep(1);
+        }
+    }
+
+    // The head pose of a picture, echoed with it so the headset can reproject. The pose a picture
+    // was rendered with is in the timing entry *after* the newest one at its Present(): measured
+    // with a test app that draws its head yaw into the picture while the head swings (median
+    // error 0.04 degrees; the newest entry itself is a whole frame old). RenderMatch turns it back
+    // into the headset sample it came from. The estimate from `render_pose_age_ms` is only the
+    // fallback. Called from the display's worker thread.
+    ulnk::link::HeadEntry head_for_frame(uint32_t mark, uint64_t extra_age_ns) {
+        vr::Compositor_FrameTiming timing{};
+        const int64_t entered = int64_t(steady_ns() - extra_age_ns);
+        const bool have_timing = mark != 0 && timing_after(mark, entered, timing);
+        extra_age_ns = steady_ns() - uint64_t(entered);
         std::lock_guard<std::mutex> lock(head_mutex_);
         if (have_timing && head_.valid) {
             const int64_t now = int64_t(steady_ns());
-            const int64_t expected = now - int64_t(1e9 / double(g_fps)) - 4'000'000;
+            const int64_t expected = entered - 4'000'000;
             ulnk::link::HeadEntry rendered;
             switch (match_.match(history_, timing.m_HmdPose.mDeviceToAbsoluteTracking, now, expected, rendered)) {
                 case dev::RenderMatch::Result::kExact: ++exact_frames_; return rendered;
@@ -663,6 +703,7 @@ private:
     }
 
     LinkClient link_;
+    HANDLE wait_timer_ = CreateWaitableTimerExW(nullptr, nullptr, CREATE_WAITABLE_TIMER_HIGH_RESOLUTION, TIMER_ALL_ACCESS);
     std::unique_ptr<ulnk::video::VirtualDisplay> display_;
     std::unique_ptr<Redirect> redirect_;
     Headset headset_;

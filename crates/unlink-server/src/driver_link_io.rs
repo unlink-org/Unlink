@@ -98,6 +98,12 @@ pub struct DriverLink {
 
 impl DriverLink {
     pub fn start(dir: &Path) -> Result<Self, String> {
+        Self::start_with(dir, "")
+    }
+
+    /// Like [`Self::start`], with `hints`: extra `key=value` lines for the link file, which the
+    /// driver reads when SteamVR starts (frame rate, bit rate, picture size).
+    pub fn start_with(dir: &Path, hints: &str) -> Result<Self, String> {
         let mut token = [0u8; TOKEN_LEN];
         let mut session = [0u8; 8];
         getrandom::fill(&mut token).map_err(|e| format!("no system randomness: {e}"))?;
@@ -111,7 +117,7 @@ impl DriverLink {
         let token_path = dir.join(TOKEN_FILE);
         write_private(
             &token_path,
-            &format!("port={port}\ntoken={}\n", hex(&token)),
+            &format!("port={port}\ntoken={}\n{hints}", hex(&token)),
         )
         .map_err(|e| format!("cannot write {}: {e}", token_path.display()))?;
 

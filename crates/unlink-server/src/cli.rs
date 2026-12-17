@@ -68,10 +68,18 @@ pub struct SessionArgs {
     /// Frames per second for `--test-pattern`.
     #[arg(long, default_value_t = 30)]
     pub fps: u32,
-    /// Display refresh rate announced to the headset: 72, 80, 90 or 120. The SteamVR driver's
-    /// `fps` setting should match it.
+    /// Display refresh rate: 72, 80, 90 or 120. Announced to the headset and, with
+    /// --driver-link, used by the SteamVR driver.
     #[arg(long, default_value_t = 72, value_parser = clap::value_parser!(u32).range(72..=120))]
     pub refresh_hz: u32,
+    /// With --driver-link: video bit rate in Mb/s. One picture must fit a 255 kB frame, so the
+    /// most that is used is about 123 at 72 Hz, 154 at 90 Hz and 205 at 120 Hz.
+    #[arg(long, requires = "driver_link", value_parser = clap::value_parser!(u32).range(10..=500))]
+    pub video_mbps: Option<u32>,
+    /// With --driver-link: render and stream size for one eye, as WIDTHxHEIGHT (for example
+    /// 2064x2208). Each side 640 to 4096; larger pictures take the GPU longer to encode.
+    #[arg(long, requires = "driver_link", value_parser = parse_eye_size)]
+    pub eye_size: Option<(u32, u32)>,
     /// Take pictures from the SteamVR driver over the local link instead of a test source.
     #[arg(long, conflicts_with_all = ["test_image", "test_pattern"])]
     pub driver_link: bool,
@@ -163,4 +171,18 @@ pub enum Command {
         /// Hex bytes; whitespace is ignored.
         hex: String,
     },
+}
+
+fn parse_eye_size(text: &str) -> Result<(u32, u32), String> {
+    let wrong =
+        || "expected WIDTHxHEIGHT with each side from 640 to 4096, e.g. 2064x2208".to_owned();
+    let (w, h) = text.split_once(['x', 'X']).ok_or_else(wrong)?;
+    let (w, h): (u32, u32) = (
+        w.parse().map_err(|_| wrong())?,
+        h.parse().map_err(|_| wrong())?,
+    );
+    if !(640..=4096).contains(&w) || !(640..=4096).contains(&h) {
+        return Err(wrong());
+    }
+    Ok((w, h))
 }

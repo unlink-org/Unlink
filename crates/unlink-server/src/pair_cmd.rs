@@ -230,7 +230,7 @@ fn load_source(opts: &SessionArgs, out: &mut impl Write) -> Result<Option<Source
     }
     if opts.driver_link {
         let dir = crate::driver_link_io::default_dir()?;
-        let feed = DriverFeed::start(&dir)?;
+        let feed = DriverFeed::start_with(&dir, &driver_hints(opts))?;
         let _ = writeln!(
             out,
             "Driver link: listening on 127.0.0.1:{} (credentials in the per-user link directory).",
@@ -242,6 +242,18 @@ fn load_source(opts: &SessionArgs, out: &mut impl Write) -> Result<Option<Source
         return Ok(Some(Source::Silent));
     }
     Ok(None)
+}
+
+/// The stream settings the SteamVR driver reads from the link file.
+fn driver_hints(opts: &SessionArgs) -> String {
+    let mut hints = format!("fps={}\n", opts.refresh_hz);
+    if let Some(mbps) = opts.video_mbps {
+        hints += &format!("bitrate_mbps={mbps}\n");
+    }
+    if let Some((w, h)) = opts.eye_size {
+        hints += &format!("eye_width={w}\neye_height={h}\n");
+    }
+    hints
 }
 
 fn serve_all(mode: Mode, opts: &SessionArgs, out: &mut impl Write) -> Result<u8, String> {

@@ -24,6 +24,8 @@ struct EncoderParams {
     bool intra_only = true;
     // Rate-control (VBV) buffer in bytes; 0 picks one from the bit rate and frame rate.
     uint32_t buffer_bytes = 0;
+    // 0 (fastest) to 100 (best compression); negative leaves the encoder's own default.
+    int quality_vs_speed = -1;
 };
 
 struct EncodedFrame {

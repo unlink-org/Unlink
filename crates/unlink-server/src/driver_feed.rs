@@ -121,7 +121,12 @@ pub struct DriverFeed {
 
 impl DriverFeed {
     pub fn start(dir: &Path) -> Result<Self, String> {
-        let link = Arc::new(DriverLink::start(dir)?);
+        Self::start_with(dir, "")
+    }
+
+    /// Like [`Self::start`], with stream settings for the driver (see [`DriverLink::start_with`]).
+    pub fn start_with(dir: &Path, hints: &str) -> Result<Self, String> {
+        let link = Arc::new(DriverLink::start_with(dir, hints)?);
         let queue = Arc::new(Mutex::new(VecDeque::new()));
         let need_key = Arc::new(AtomicBool::new(true));
         let config = Arc::new(Mutex::new(None));

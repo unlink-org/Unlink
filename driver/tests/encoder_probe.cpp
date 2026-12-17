@@ -41,6 +41,7 @@ int main(int argc, char** argv) {
     const int frames = argc > 6 ? std::atoi(argv[6]) : 120;
     if (const char* v = std::getenv("PROBE_PREDICTED")) params.intra_only = std::atoi(v) == 0;
     if (const char* v = std::getenv("PROBE_MINQP")) params.min_qp = unsigned(std::atoi(v));
+    if (const char* v = std::getenv("PROBE_SPEED")) params.quality_vs_speed = std::atoi(v);
     // PROBE_CONTROL runs the driver's rate controller and counts what would have been sent.
     const bool control = std::getenv("PROBE_CONTROL") != nullptr;
     RateController rate(params.bitrate_kbps, params.fps);
@@ -96,6 +97,7 @@ int main(int argc, char** argv) {
     bool noise = std::getenv("PROBE_NOISE") != nullptr;
     uint32_t seed = 12345;
     double encode_ms = 0;
+    std::vector<double> times;
     for (int f = 0; f < frames; ++f) {
         // A coloured gradient with a moving bar, so the codec has real motion to code.
         if (cuts > 0) noise = (f / cuts) % 2 == 1;
@@ -116,6 +118,17 @@ int main(int argc, char** argv) {
                 }
             }
         context->UpdateSubresource(texture.Get(), 0, nullptr, pixels.data(), params.width * 4, 0);
+        {
+            // Wait for the upload, so the time below is the conversion and the encoder alone.
+            D3D11_QUERY_DESC qd{D3D11_QUERY_EVENT, 0};
+            ComPtr<ID3D11Query> done;
+            if (SUCCEEDED(device->CreateQuery(&qd, &done))) {
+                context->End(done.Get());
+                context->Flush();
+                BOOL finished = FALSE;
+                while (context->GetData(done.Get(), &finished, sizeof(finished), 0) == S_FALSE) {}
+            }
+        }
         const bool force = f == 0 || f == frames / 2 || want_key;
         if (control) {
             const uint32_t want = rate.rate(force);
@@ -126,7 +139,10 @@ int main(int argc, char** argv) {
         std::string error;
         const auto t0 = std::chrono::steady_clock::now();
         const bool got = encoder->encode(texture.Get(), force, frame, error);
-        encode_ms += std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
+        const double took = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
+        encode_ms += took;
+        // The first pictures and the forced keyframes include one-off costs.
+        if (f >= 10 && !force) times.push_back(took);
         if (!error.empty()) {
             std::fprintf(stderr, "frame %d error: %s\n", f, error.c_str());
             if (++bad >= 3) break;
@@ -177,6 +193,10 @@ int main(int argc, char** argv) {
     }
     std::printf("frames in=%d out=%zu keyframes=%zu bytes=%zu largest=%zu (limit 262140) avg_encode=%.2f ms\n",
                 frames, produced, keyframes, total, largest, encode_ms / frames);
+    if (!times.empty()) {
+        std::sort(times.begin(), times.end());
+        std::printf("steady encode p50=%.2f ms p95=%.2f ms\n", times[times.size() / 2], times[times.size() * 95 / 100]);
+    }
     if (produced == 0) return 6;
     if (keyframes < 2) {
         std::fputs("forced keyframe did not produce a second keyframe\n", stderr);

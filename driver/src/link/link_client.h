@@ -79,6 +79,11 @@ private:
 // Pure helper, exposed for tests: parses the token file's `port=` and `token=` lines.
 bool parse_target(const char* text, size_t len, LinkTarget& out);
 
+// Pure helper, exposed for tests: the number on the token file's `key=` line, or -1.
+int parse_hint(const char* text, size_t len, const char* key);
+// The same, read from the advertised server's token file.
+int server_hint(const char* key);
+
 // True when a server has advertised itself (its token file exists and parses). The driver uses
 // this to stay idle, and not hijack SteamVR, when no Unlink server is running.
 bool server_advertised();

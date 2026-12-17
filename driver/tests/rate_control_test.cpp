@@ -11,9 +11,9 @@ static int failures = 0;
 
 int main() {
     // The average is capped so pictures have headroom; a lower request is left alone.
-    CHECK(fitting_bitrate_kbps(100000, 72) == 88128);
+    CHECK(fitting_bitrate_kbps(200000, 72) == 123379);
     CHECK(fitting_bitrate_kbps(50000, 72) == 50000);
-    CHECK(fitting_bitrate_kbps(200000, 120) == 146880);
+    CHECK(fitting_bitrate_kbps(300000, 120) == 205632);
     // The buffer is in bytes and below one maximum picture.
     CHECK(vbv_buffer_bytes(72000, 72) == 175000);
     CHECK(vbv_buffer_bytes(500000, 72) < kMaxPicture);
@@ -27,7 +27,7 @@ int main() {
     {  // A picture close to the limit is sent, and the rate drops before one is lost.
         RateController c(100000, 72);
         const uint32_t before = c.rate(false);
-        CHECK(c.picture(240000, false));
+        CHECK(c.picture(248000, false));
         CHECK(c.rate(false) < before);
     }
     {  // After a busy scene the rate comes all the way back, but not instantly.
@@ -44,7 +44,7 @@ int main() {
         RateController c(100000, 72);
         c.picture(400000, false);
         const uint32_t held = c.rate(false);
-        for (int i = 0; i < 2000; ++i) c.picture(200000, false);
+        for (int i = 0; i < 2000; ++i) c.picture(232000, false);
         CHECK(c.rate(false) == held);
     }
     {  // Repeated overshoots never take the rate to zero.

@@ -250,6 +250,10 @@ fn driver_hints(opts: &SessionArgs) -> String {
     if let Some(mbps) = opts.video_mbps {
         hints += &format!("bitrate_mbps={mbps}\n");
     }
+    if opts.angular_mapping {
+        hints += "warp=1\n";
+        crate::control_session::ANGULAR_PICTURE.store(true, std::sync::atomic::Ordering::Relaxed);
+    }
     if let Some((w, h)) = opts.eye_size {
         hints += &format!("eye_width={w}\neye_height={h}\n");
     }
@@ -625,7 +629,7 @@ fn serve_launch(
                     );
                 }
             }
-            Notice::Tracking(_) | Notice::PictureSent(_) => {}
+            Notice::Tracking(_) | Notice::PictureSent(_) | Notice::LinkDelay { .. } => {}
             Notice::Reached(s) => {
                 let _ = writeln!(o, "Launch: {}.", s.describe());
                 if let (Stage::Established, Some(a)) = (s, audio) {

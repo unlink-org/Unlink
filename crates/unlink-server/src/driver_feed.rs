@@ -17,6 +17,7 @@
 //!
 //! Status: unit-tested with a fake driver over loopback; never run with a real driver.
 
+use crate::rate_governor::RateGovernor;
 use std::collections::VecDeque;
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
@@ -116,6 +117,8 @@ pub struct DriverFeed {
     /// Wakes the session loop when a picture is queued.
     waker: Arc<Mutex<Option<Sender<NetEvent>>>>,
     latency: Arc<Mutex<LatencyStats>>,
+    governor: Mutex<RateGovernor>,
+    started: Instant,
     pump: Option<std::thread::JoinHandle<()>>,
 }
 
@@ -270,6 +273,8 @@ impl DriverFeed {
             haptic_queue,
             waker,
             latency,
+            governor: Mutex::new(RateGovernor::default()),
+            started: Instant::now(),
             pump: Some(pump),
         })
     }
@@ -343,6 +348,20 @@ impl DriverFeed {
         line
     }
 
+    fn now_ms(&self) -> u64 {
+        u64::try_from(self.started.elapsed().as_millis()).unwrap_or(u64::MAX) + 1
+    }
+
+    /// Tells the driver about a new rate share, and returns a console line saying so.
+    fn rate_changed(&self, changed: Option<u16>, cause_ms: Option<u32>) -> Option<String> {
+        let percent = changed?;
+        self.link.send(Message::RateScale { percent });
+        Some(format!(
+            "Video: bit rate now {percent}% of the requested ({} ms of delay or a blocked write on the headset connection).",
+            cause_ms.unwrap_or(0)
+        ))
+    }
+
     /// The current latency percentiles, if any picture has been timed.
     pub fn latency_summary(&self) -> Option<crate::latency::Summary> {
         lock(&self.latency).tracker.summary()
@@ -361,6 +380,8 @@ impl DriverFeed {
                 // Pictures before this point are useless; the stream must begin with a keyframe.
                 lock(&self.latency).tracker.clear();
                 lock(&self.queue).clear();
+                *lock(&self.governor) = RateGovernor::default();
+                self.link.send(Message::RateScale { percent: 100 });
                 self.need_key.store(true, Ordering::Relaxed);
                 self.set_state(LinkState::Starting);
                 self.link.send(Message::KeyframeRequest);
@@ -370,10 +391,18 @@ impl DriverFeed {
             }
             Notice::StillImageSent => self.set_state(LinkState::Streaming),
             Notice::PictureSent(t) => return self.record_latency(t),
-            // `Notice::WriteStalled` needs nothing here. While the socket is behind, the session
-            // stops taking pictures, so they pile up in the queue and the overflow rule above
-            // drops them. Asking for a keyframe on every slow write fed the congestion instead:
-            // keyframes are the largest pictures, so each one caused the next stall.
+            Notice::LinkDelay { queue_ms } => {
+                let changed = lock(&self.governor).on_delay(self.now_ms(), *queue_ms);
+                return self.rate_changed(changed, Some(*queue_ms));
+            }
+            Notice::WriteStalled { ms } => {
+                let changed = lock(&self.governor).on_stall(self.now_ms());
+                return self.rate_changed(changed, Some(*ms));
+            }
+            // While the socket is behind, the session stops taking pictures, so they pile up in
+            // the queue and the overflow rule above drops them. Asking for a keyframe on every
+            // slow write fed the congestion instead: keyframes are the largest pictures, so each
+            // one caused the next stall. The rate governor above lowers the bit rate instead.
             Notice::FrameTooLarge { .. } => {
                 // A skipped picture breaks the prediction chain: wait for a fresh keyframe.
                 lock(&self.queue).clear();

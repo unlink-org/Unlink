@@ -253,6 +253,28 @@ pub fn rectify_mesh_frames(
     height: u32,
     mesh_id: u32,
 ) -> Result<Vec<Frame>, ProtoError> {
+    rectify_mesh_frames_warped(width, height, mesh_id, None)
+}
+
+/// Where a point of the picture lies in the eye's field of view, for a picture whose pixels are
+/// spread evenly over the viewing *angle* instead of over the tangent of the angle (the flat
+/// projection SteamVR renders, which packs far more pixels into the edges than the centre).
+/// `fov_tangents` is the half field of view as (horizontal, vertical) tangents. `t` runs 0 to 1
+/// across the picture; the result runs 0 to 1 across the field of view.
+pub fn angular_to_tangent(t: f32, half_tangent: f32) -> f32 {
+    let half_angle = half_tangent.atan();
+    let angle = (2.0 * t - 1.0) * half_angle;
+    (angle.tan() / half_tangent + 1.0) / 2.0
+}
+
+/// [`rectify_mesh_frames`], optionally for an angle-linear picture (see [`angular_to_tangent`];
+/// the SteamVR driver produces it with the same field of view). Unverified on a headset.
+pub fn rectify_mesh_frames_warped(
+    width: u32,
+    height: u32,
+    mesh_id: u32,
+    angular_fov: Option<(f32, f32)>,
+) -> Result<Vec<Frame>, ProtoError> {
     let eye_vertices = MESH_SIDE * MESH_SIDE;
     let (mut vertices, mut indices) = (Vec::new(), Vec::new());
     let last = (MESH_SIDE - 1) as f32;
@@ -261,7 +283,15 @@ pub fn rectify_mesh_frames(
             let v = row as f32 / last;
             for col in 0..MESH_SIDE {
                 let u = (eye as f32 + col as f32 / last) / 2.0;
-                for x in [2.0 * u - 1.0, 1.0 - 2.0 * v, u, v] {
+                // Where the picture point lies on the display; the picture coordinates stay u, v.
+                let (px, py) = match angular_fov {
+                    Some((tx, ty)) => (
+                        (eye as f32 + angular_to_tangent(col as f32 / last, tx)) / 2.0,
+                        angular_to_tangent(v, ty),
+                    ),
+                    None => (u, v),
+                };
+                for x in [2.0 * px - 1.0, 1.0 - 2.0 * py, u, v] {
                     vertices.extend_from_slice(&x.to_le_bytes());
                 }
             }
@@ -331,6 +361,23 @@ mod tests {
             nal(19, 20, true),
         ]
         .concat()
+    }
+
+    #[test]
+    fn angular_mapping_is_even_in_angle_and_keeps_the_edges_and_centre() {
+        let t = 1.6424_f32;
+        assert!((angular_to_tangent(0.0, t) - 0.0).abs() < 1e-6);
+        assert!((angular_to_tangent(0.5, t) - 0.5).abs() < 1e-6);
+        assert!((angular_to_tangent(1.0, t) - 1.0).abs() < 1e-6);
+        // Half way to the edge in angle is less than half way in tangent: the centre gets
+        // more of the picture than a flat projection gives it.
+        assert!(angular_to_tangent(0.75, t) < 0.75);
+        let flat = rectify_mesh_frames(1920, 1088, MESH_ID).unwrap();
+        let none = rectify_mesh_frames_warped(1920, 1088, MESH_ID, None).unwrap();
+        let warped = rectify_mesh_frames_warped(1920, 1088, MESH_ID, Some((t, 1.2772))).unwrap();
+        assert_eq!(flat, none);
+        assert_ne!(flat, warped);
+        assert_eq!(flat.len(), warped.len());
     }
 
     #[test]

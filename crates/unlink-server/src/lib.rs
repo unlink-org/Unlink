@@ -26,6 +26,7 @@ pub mod mdns_io;
 pub mod pair_cmd;
 pub mod pairing_driver;
 pub mod pairing_machine;
+pub mod rate_governor;
 pub mod setup;
 pub mod supervisor;
 pub mod trust;

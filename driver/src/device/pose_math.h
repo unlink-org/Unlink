@@ -347,57 +347,110 @@ inline int64_t controller_age_ns(int64_t head_age_ns, const link::HeadEntry& hea
     return head_age_ns + behind;
 }
 
-// Velocity estimates from consecutive samples, so SteamVR can predict forward to the moment a
-// frame is shown instead of drawing the last sample (which feels smoothed and late). Light
-// exponential smoothing keeps tracking jitter from turning into velocity noise.
+// Velocity estimates for SteamVR, which extrapolates every pose from its timestamp to the moment
+// of display using them, so a controller drawn on the headset is where the hand will be then and
+// not where it was. They come from a least-squares fit over the samples of the last `kWindowNs`,
+// anchored at the newest one (the pose itself is never altered): one noisy sample moves the
+// estimate far less than differencing two. With fewer than three samples in the window, or
+// samples closer than 2 ms, it differences the last two. Identical for both hands.
+// Tested by tests/pose_math_test.cpp; not yet compared with the headset's own velocities on hardware.
 class Motion {
 public:
-    void reset() { have_ = false; }
+    void reset() { count_ = 0; }
     void set_alpha(double alpha) { alpha_ = alpha; }
-    // `time_ns` is the sample's own timestamp (headset clock).
+    // The motion is held back below this speed, so a hand at rest does not drift.
+    void set_rest(double metres_per_s, double radians_per_s) { rest_v_ = metres_per_s, rest_w_ = radians_per_s; }
+    // `time_ns` is the sample's own timestamp (headset clock). A repeated or older timestamp
+    // keeps the previous estimate.
     void apply(vr::DriverPose_t& out, int64_t time_ns) {
-        const double q[4] = {out.qRotation.w, out.qRotation.x, out.qRotation.y, out.qRotation.z};
-        if (have_) {
-            const double dt = double(time_ns - last_time_) / 1e9;
-            if (dt >= 0.002 && dt <= 0.1) {
-                for (int i = 0; i < 3; ++i) {
-                    const double v = (out.vecPosition[i] - last_pos_[i]) / dt;
-                    vel_[i] = alpha_ * v + (1 - alpha_) * vel_[i];
-                }
-                // Rotation taking the old orientation to the new one, in the driver frame.
-                const double c[4] = {last_q_[0], -last_q_[1], -last_q_[2], -last_q_[3]};
-                const double d[4] = {q[0] * c[0] - q[1] * c[1] - q[2] * c[2] - q[3] * c[3],
-                                     q[0] * c[1] + q[1] * c[0] + q[2] * c[3] - q[3] * c[2],
-                                     q[0] * c[2] - q[1] * c[3] + q[2] * c[0] + q[3] * c[1],
-                                     q[0] * c[3] + q[1] * c[2] - q[2] * c[1] + q[3] * c[0]};
-                const double s = std::sqrt(d[1] * d[1] + d[2] * d[2] + d[3] * d[3]);
-                if (s > 1e-9) {
-                    double angle = 2.0 * std::atan2(s, d[0]);
-                    if (angle > 3.14159265358979) angle -= 6.28318530717959;  // shortest way round
-                    for (int i = 0; i < 3; ++i)
-                        ang_[i] = alpha_ * (d[i + 1] / s * angle / dt) + (1 - alpha_) * ang_[i];
-                } else {
-                    for (double& a : ang_) a *= (1 - alpha_);
-                }
-            }
-        } else {
-            for (int i = 0; i < 3; ++i) vel_[i] = ang_[i] = 0;
+        if (count_ == 0 || time_ns > hist_[newest()].t) {
+            Sample s;
+            s.t = time_ns;
+            for (int i = 0; i < 3; ++i) s.p[i] = out.vecPosition[i];
+            s.q[0] = out.qRotation.w, s.q[1] = out.qRotation.x, s.q[2] = out.qRotation.y, s.q[3] = out.qRotation.z;
+            if (count_ && time_ns - hist_[newest()].t > kGapNs) count_ = 0;  // a pause: start over
+            head_ = (head_ + 1) % kSize;
+            hist_[head_] = s;
+            if (count_ < kSize) ++count_;
+            fit();
         }
-        have_ = true;
-        last_time_ = time_ns;
-        for (int i = 0; i < 3; ++i) last_pos_[i] = out.vecPosition[i];
-        for (int i = 0; i < 4; ++i) last_q_[i] = q[i];
         for (int i = 0; i < 3; ++i) {
             out.vecVelocity[i] = vel_[i];
             out.vecAngularVelocity[i] = ang_[i];
         }
     }
+    // The fitted velocity, for diagnostics.
+    double speed() const { return std::sqrt(vel_[0] * vel_[0] + vel_[1] * vel_[1] + vel_[2] * vel_[2]); }
 
 private:
-    double alpha_ = 0.6;
-    bool have_ = false;
-    int64_t last_time_ = 0;
-    double last_pos_[3]{}, last_q_[4]{1, 0, 0, 0}, vel_[3]{}, ang_[3]{};
+    static constexpr size_t kSize = 24;
+    static constexpr int64_t kWindowNs = 45'000'000;
+    static constexpr int64_t kGapNs = 100'000'000;
+    struct Sample {
+        int64_t t = 0;
+        double p[3]{}, q[4]{1, 0, 0, 0};
+    };
+    size_t newest() const { return head_; }
+    const Sample& back(size_t i) const { return hist_[(head_ + kSize - i) % kSize]; }
+
+    // The rotation vector of q * conj(ref): the turn, in driver space, from `ref` to `q`.
+    static void turn(const double* q, const double* ref, double* r) {
+        const double c[4] = {ref[0], -ref[1], -ref[2], -ref[3]};
+        double d[4] = {q[0] * c[0] - q[1] * c[1] - q[2] * c[2] - q[3] * c[3],
+                       q[0] * c[1] + q[1] * c[0] + q[2] * c[3] - q[3] * c[2],
+                       q[0] * c[2] - q[1] * c[3] + q[2] * c[0] + q[3] * c[1],
+                       q[0] * c[3] + q[1] * c[2] - q[2] * c[1] + q[3] * c[0]};
+        if (d[0] < 0)
+            for (double& v : d) v = -v;  // the short way round
+        const double s = std::sqrt(d[1] * d[1] + d[2] * d[2] + d[3] * d[3]);
+        const double k = s > 1e-12 ? 2.0 * std::atan2(s, d[0]) / s : 2.0;
+        for (int i = 0; i < 3; ++i) r[i] = d[i + 1] * k;
+    }
+
+    void fit() {
+        const Sample& now = back(0);
+        double sum_tt = 0, sum_p[3]{}, sum_r[3]{};
+        size_t used = 0;
+        int64_t span = 0;
+        for (size_t i = 1; i < count_; ++i) {
+            const Sample& s = back(i);
+            const int64_t dt_ns = s.t - now.t;  // negative
+            if (-dt_ns > kWindowNs) break;
+            const double tau = double(dt_ns) / 1e9;
+            double r[3];
+            turn(s.q, now.q, r);
+            for (int k = 0; k < 3; ++k) {
+                sum_p[k] += (s.p[k] - now.p[k]) * tau;
+                sum_r[k] += r[k] * tau;
+            }
+            sum_tt += tau * tau;
+            span = -dt_ns;
+            ++used;
+        }
+        double v[3] = {0, 0, 0}, w[3] = {0, 0, 0};
+        if (used >= 2 && span >= 12'000'000 && sum_tt > 0) {
+            // A sample at tau < 0 is w*tau of turn and v*tau of travel away from the newest one,
+            // so both slopes are sum(x * tau) / sum(tau^2).
+            for (int k = 0; k < 3; ++k) v[k] = sum_p[k] / sum_tt, w[k] = sum_r[k] / sum_tt;
+        } else if (count_ >= 2) {
+            const Sample& prev = back(1);
+            const double dt = double(now.t - prev.t) / 1e9;
+            if (dt >= 0.002) {
+                double r[3];
+                turn(now.q, prev.q, r);
+                for (int k = 0; k < 3; ++k) v[k] = (now.p[k] - prev.p[k]) / dt, w[k] = r[k] / dt;
+            }
+        }
+        const double speed = std::sqrt(v[0] * v[0] + v[1] * v[1] + v[2] * v[2]);
+        const double spin = std::sqrt(w[0] * w[0] + w[1] * w[1] + w[2] * w[2]);
+        const double kv = speed < rest_v_ ? 0.0 : 1.0, kw = spin < rest_w_ ? 0.0 : 1.0;
+        for (int k = 0; k < 3; ++k) vel_[k] = v[k] * kv, ang_[k] = w[k] * kw;
+    }
+
+    double alpha_ = 0.6, rest_v_ = 0.02, rest_w_ = 0.05;
+    Sample hist_[kSize];
+    size_t head_ = 0, count_ = 0;
+    double vel_[3]{}, ang_[3]{};
 };
 
 // Trigger click derived from the analogue value, with hysteresis so it does not chatter.

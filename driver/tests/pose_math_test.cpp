@@ -75,10 +75,53 @@ int main() {
         }
         CHECK(std::fabs(speed - 1.0) < 0.01);
         CHECK(std::fabs(spin - 1.5707963267948966) < 0.01);
-        // A gap longer than 100 ms keeps the old estimate instead of dividing by a huge dt.
+        // After a pause longer than 100 ms the history starts over: no velocity from a huge gap.
         a.vecPosition[0] = 50;
         m.apply(a, int64_t(40) * 10'000'000 + 500'000'000);
-        CHECK(std::fabs(a.vecVelocity[0] - speed) < 1e-9);
+        CHECK(a.vecVelocity[0] == 0.0);
+        // A repeated timestamp keeps the estimate.
+        a.vecPosition[0] = 50.01;
+        m.apply(a, int64_t(40) * 10'000'000 + 510'000'000);
+        a.vecPosition[0] = 51;
+        m.apply(a, int64_t(40) * 10'000'000 + 510'000'000);
+        CHECK(a.vecVelocity[0] < 1.0);
+    }
+    {  // Noisy 4 ms samples of a 0.5 m/s movement: the fit stays close, differencing would not.
+        Motion m;
+        vr::DriverPose_t a{};
+        a.qRotation.w = 1;
+        unsigned seed = 7;
+        double worst = 0;
+        for (int i = 0; i < 200; ++i) {
+            seed = seed * 1664525u + 1013904223u;
+            const double noise = (double(seed >> 8) / double(1 << 24) - 0.5) * 0.001;  // +-0.5 mm
+            a.vecPosition[0] = 0.5 * i * 0.004 + noise;
+            m.apply(a, int64_t(i) * 4'000'000);
+            if (i > 20) worst = std::fmax(worst, std::fabs(a.vecVelocity[0] - 0.5));
+        }
+        CHECK(worst < 0.1);
+    }
+    {  // A hand at rest gets no velocity from sensor noise.
+        Motion m;
+        vr::DriverPose_t a{};
+        a.qRotation.w = 1;
+        for (int i = 0; i < 50; ++i) {
+            a.vecPosition[1] = (i % 2) * 0.0002;
+            m.apply(a, int64_t(i) * 8'000'000);
+        }
+        CHECK(a.vecVelocity[1] == 0.0);
+    }
+    {  // The turn about y keeps its sign when the orientation passes through q and -q.
+        Motion m;
+        vr::DriverPose_t a{};
+        double spin = 0;
+        for (int i = 0; i < 30; ++i) {
+            const double half = 0.5 * (-2.0 * i * 0.01);
+            a.qRotation = {-std::cos(half), 0, -std::sin(half), 0};
+            m.apply(a, int64_t(i) * 10'000'000);
+            spin = a.vecAngularVelocity[1];
+        }
+        CHECK(std::fabs(spin + 2.0) < 0.02);
     }
     CHECK(kLeftMask.system != 0 && kRightMask.system == 0 && kRightMask.meta == 0x01000000 && kLeftMask.meta == 0);
     {

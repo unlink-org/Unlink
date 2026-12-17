@@ -156,6 +156,11 @@ pub enum Notice {
     WriteStalled {
         ms: u32,
     },
+    /// An Echo round trip took `queue_ms` longer than the quietest one so far: the data queued
+    /// ahead of it on the connection (the network, or a headset that is behind).
+    LinkDelay {
+        queue_ms: u32,
+    },
     /// A fresh tracking snapshot for the driver (at most every 4 ms).
     Tracking(Box<unlink_proto::driver_link::Tracking>),
     /// The headset reported the height of the floor in its tracking space (metres), and how
@@ -238,6 +243,16 @@ impl std::fmt::Debug for Video {
         })
     }
 }
+
+/// Set (before a session starts) when the SteamVR driver produces an angle-linear picture
+/// (`--angular-mapping`): the mesh then maps it back to the flat field of view named in the
+/// metadata. A process-wide switch because it is a startup option of the whole run.
+pub static ANGULAR_PICTURE: std::sync::atomic::AtomicBool =
+    std::sync::atomic::AtomicBool::new(false);
+/// Half field of view of the SteamVR picture as tangents (the driver's `GetProjectionRaw`,
+/// overscan included; equal to [`FrameInfo::STEAMVR_FOV`]).
+const STEAMVR_HALF_TANGENT_X: f32 = FrameInfo::STEAMVR_FOV[0];
+const STEAMVR_HALF_TANGENT_Y: f32 = FrameInfo::STEAMVR_FOV[2];
 
 /// Video to send: the media key (from this run's pairing), the pictures and the frame rate.
 #[derive(Debug)]
@@ -1058,6 +1073,12 @@ impl ControlSession {
         if self.clock_samples.len() > MAX_CLOCK_SAMPLES {
             self.clock_samples.remove(0);
         }
+        if let Some(quietest) = self.clock_samples.iter().map(|s| s.0).min() {
+            let queue_ms = (round_trip - quietest).max(0) / 1_000_000;
+            out.notices.push(Notice::LinkDelay {
+                queue_ms: u32::try_from(queue_ms).unwrap_or(u32::MAX),
+            });
+        }
         if self.clock_samples.len() == 1 {
             out.notices.push(Notice::ClockSynced);
         }
@@ -1293,7 +1314,14 @@ impl ControlSession {
             let (w, h) = self
                 .current_size
                 .unwrap_or((media::STILL_WIDTH, media::STILL_HEIGHT));
-            media::rectify_mesh_frames(w, h, media::MESH_ID)
+            media::rectify_mesh_frames_warped(
+                w,
+                h,
+                media::MESH_ID,
+                ANGULAR_PICTURE
+                    .load(std::sync::atomic::Ordering::Relaxed)
+                    .then_some((STEAMVR_HALF_TANGENT_X, STEAMVR_HALF_TANGENT_Y)),
+            )
         } else {
             Ok(Vec::new())
         };

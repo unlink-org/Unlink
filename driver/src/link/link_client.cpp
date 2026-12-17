@@ -272,6 +272,11 @@ bool LinkClient::serve(uintptr_t sock, const LinkTarget& target) {
                 snapshot_.floor_revision += 1;
                 break;
             }
+            case Kind::RateScale: {
+                std::lock_guard<std::mutex> lock(mutex_);
+                snapshot_.rate_percent = m.rate_percent;
+                break;
+            }
             case Kind::Latency: {
                 std::lock_guard<std::mutex> lock(mutex_);
                 snapshot_.latency = m.latency;

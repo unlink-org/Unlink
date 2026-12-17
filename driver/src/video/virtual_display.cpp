@@ -251,7 +251,10 @@ void VirtualDisplay::worker() {
                 config_sent_ = link_.send_config(config);
             }
             // Keyframes are much larger than the pictures between them and get their own rate.
-            const uint32_t want_kbps = intra_only_ ? rate_.cap() : rate_.rate(need_keyframe_);
+            // The server lowers the share when the network or the headset cannot keep up.
+            const uint32_t share = link_.snapshot().rate_percent;
+            const uint32_t steered = intra_only_ ? rate_.cap() : rate_.rate(need_keyframe_);
+            const uint32_t want_kbps = (std::max)(uint32_t(uint64_t(steered) * (std::min)(share, 100u) / 100), (std::min)(steered, 5000u));
             if (want_kbps != applied_kbps_ && encoder_->set_bitrate(want_kbps)) applied_kbps_ = want_kbps;
             EncodedFrame out;
             std::string error;

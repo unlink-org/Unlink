@@ -28,6 +28,7 @@ enum class Type : uint16_t {
     Status = 0x0021,
     KeyframeRequest = 0x0022,
     Floor = 0x0023,
+    RateScale = 0x0025,
     Latency = 0x0024,
     Bye = 0x0030,
 };
@@ -232,7 +233,7 @@ inline std::vector<uint8_t> encode_keyframe_request() {
 // ---- decoding --------------------------------------------------------------------------
 
 // What the driver can receive.
-enum class Kind { Welcome, Reject, Tracking, Status, KeyframeRequest, Floor, Latency, Bye };
+enum class Kind { Welcome, Reject, Tracking, Status, KeyframeRequest, Floor, RateScale, Latency, Bye };
 
 struct Message {
     Kind kind = Kind::Bye;
@@ -240,6 +241,7 @@ struct Message {
     RejectReason reject = RejectReason::Busy;
     TrackingMsg tracking;
     LinkState status = LinkState::Idle;
+    uint16_t rate_percent = 100;  // Kind::RateScale: share of the requested bit rate, 10 to 100
     float floor_y = 0;  // Kind::Floor: floor height in the headset's tracking space, metres
     LatencyMsg latency;  // Kind::Latency
 };
@@ -356,6 +358,14 @@ private:
             if (!std::isfinite(y) || std::fabs(y) > 20.f) return false;
             out.kind = Kind::Floor;
             out.floor_y = y;
+            return true;
+        }
+        case Type::RateScale: {
+            if (n != 4 || rd16(b + 2) != 0) return false;
+            const uint16_t percent = rd16(b);
+            if (percent < 10 || percent > 100) return false;
+            out.kind = Kind::RateScale;
+            out.rate_percent = percent;
             return true;
         }
         case Type::Latency: {

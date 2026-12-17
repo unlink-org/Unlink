@@ -46,6 +46,10 @@ uint32_t g_fps = 72;
 // Time from SteamVR's idea of the display moment to light reaching the eyes: our encode, the
 // network, the headset's decode. SteamVR extrapolates the controllers that far ahead (milliseconds).
 float g_photon_ms = 25.f;
+// The picture's pixels are spread evenly over the viewing angle (set by the server's
+// --angular-mapping): the flat projection has far more pixels per degree at the edges than at the
+// centre. The server's mesh maps it back.
+bool g_angular = false;
 uint32_t g_eye_w = 960;
 uint32_t g_eye_h = 1088;
 
@@ -63,6 +67,13 @@ public:
     void GetRecommendedRenderTargetSize(uint32_t* w, uint32_t* h) override {
         *w = g_eye_w;
         *h = g_eye_h;
+        if (g_angular) {
+            // The centre of the picture is sampled from a flat render, which has its fewest pixels
+            // there; rendering larger (1.3 by 1.15) gives the centre about the same pixels per
+            // degree it has in the picture. Costs the game about 1.5 times the pixels.
+            *w = uint32_t(g_eye_w * 1.3f + 8) / 16 * 16;
+            *h = uint32_t(g_eye_h * 1.15f + 8) / 16 * 16;
+        }
     }
     void GetEyeOutputViewport(vr::EVREye eye, uint32_t* x, uint32_t* y, uint32_t* w, uint32_t* h) override {
         *x = eye == vr::Eye_Left ? 0 : g_eye_w;
@@ -70,7 +81,7 @@ public:
         *w = g_eye_w;
         *h = g_eye_h;
     }
-    void GetProjectionRaw(vr::EVREye, float* l, float* r, float* t, float* b) override {
+    static void projection(float* l, float* r, float* t, float* b) {
         // Quest 3 is about 110 by 96 degrees per eye (tangents 1.428 and 1.111). SteamVR renders a
         // little more than that (kOverscan) so the headset has picture to reproject into when the
         // head moves between render and display; otherwise the edges show. The server names the
@@ -81,17 +92,41 @@ public:
         *t = -1.110613f * kOverscan;
         *b = 1.110613f * kOverscan;
     }
+    void GetProjectionRaw(vr::EVREye, float* l, float* r, float* t, float* b) override { projection(l, r, t, b); }
+    // `u`, `v` is a point of the picture the headset gets; the result is where in the eye's
+    // rendered image it comes from. Flat projection: the same point. Angle-linear: the point whose
+    // viewing angle is that fraction of the field of view (see media::angular_to_tangent).
     vr::DistortionCoordinates_t ComputeDistortion(vr::EVREye, float u, float v) override {
         vr::DistortionCoordinates_t out{};
+        float su = u, sv = v;
+        if (g_angular) {
+            float l, r, t, b;
+            projection(&l, &r, &t, &b);
+            const auto source = [](float x, float lo, float hi) {
+                const float angle = std::atan(lo) + x * (std::atan(hi) - std::atan(lo));
+                return (std::tan(angle) - lo) / (hi - lo);
+            };
+            su = source(u, l, r);
+            sv = source(v, t, b);
+        }
         for (auto* channel : {out.rfRed, out.rfGreen, out.rfBlue}) {
-            channel[0] = u;
-            channel[1] = v;
+            channel[0] = su;
+            channel[1] = sv;
         }
         return out;
     }
     bool ComputeInverseDistortion(vr::HmdVector2_t* out, vr::EVREye, uint32_t, float u, float v) override {
         out->v[0] = u;
         out->v[1] = v;
+        if (g_angular) {
+            float l, r, t, b;
+            projection(&l, &r, &t, &b);
+            const auto picture = [](float x, float lo, float hi) {
+                return (std::atan(lo + x * (hi - lo)) - std::atan(lo)) / (std::atan(hi) - std::atan(lo));
+            };
+            out->v[0] = picture(u, l, r);
+            out->v[1] = picture(v, t, b);
+        }
         return true;
     }
 };
@@ -331,6 +366,8 @@ public:
             const int hint = ulnk::link::server_hint(key);
             return hint >= 0 ? hint : int(vr::VRSettings()->GetInt32("driver_unlink", key));
         };
+        g_angular = ulnk::link::server_hint("warp") == 1;
+        if (g_angular) log("Unlink picture: pixels spread evenly over the viewing angle.");
         uint32_t fps = uint32_t(option("fps"));
         if (fps < 30 || fps > 144) fps = 72;
         uint32_t mbps = uint32_t(option("bitrate_mbps"));
@@ -364,10 +401,11 @@ public:
         // Prediction. SteamVR extrapolates each pose from its timestamp to the moment of display
         // using the velocities given here, so noisy or too-large velocities overshoot. All of these
         // can be tuned in the driver settings; 0 gain turns prediction off.
-        controller_gain_ = setting_float("controller_prediction_gain", 0.8f, 0.f, 2.f);
+        controller_gain_ = setting_float("controller_prediction_gain", 1.0f, 0.f, 2.f);
         // Deliberately not the old "head_prediction_gain" key: an earlier tuning panel saved that
         // one into people's SteamVR settings, where it overrode the default and shook the head.
         head_gain_ = setting_float("head_prediction", 0.f, 0.f, 2.f);
+        headset_velocity_ = setting_float("controller_velocity", 1.f, 0.f, 1.f) < 0.5f;
         age_compensation_ = setting_float("pose_age_compensation", 1.0f, 0.f, 1.f);
         const double alpha = setting_float("velocity_smoothing", 0.4f, 0.05f, 1.f);
         head_motion_.set_alpha(alpha);
@@ -517,9 +555,9 @@ private:
                                       double pitch, dev::Motion& motion) {
         auto pose = shape(dev::to_driver_pose(c.pose, c.pose_valid, dev::controller_age_ns(t.age_ns, t.head, c), held, pitch),
                           motion, c.pose.time_ns, c.pose_valid, controller_gain_);
-        if (c.pose_valid && c.velocity_valid) {
-            // The headset's own velocities. Differencing positions is far noisier, the left
-            // controller's especially.
+        if (c.pose_valid && c.velocity_valid && headset_velocity_) {
+            // The headset's own velocities (setting `controller_velocity` = 0). The default is the
+            // fit in Motion: the same estimate for both hands.
             for (int i = 0; i < 3; ++i) {
                 pose.vecVelocity[i] = double(c.linear[i]) * controller_gain_;
                 pose.vecAngularVelocity[i] = double(c.angular[i]) * controller_gain_;
@@ -550,6 +588,7 @@ private:
     }
 
     bool floor_from_headset_ = true;
+    bool headset_velocity_ = false;
     bool exact_pose_ = true;
     dev::RenderMatch match_;  // guarded by head_mutex_
     std::atomic<uint64_t> exact_frames_{0}, close_frames_{0}, estimated_frames_{0};

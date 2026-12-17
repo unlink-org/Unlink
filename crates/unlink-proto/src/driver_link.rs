@@ -28,6 +28,7 @@ const T_STATUS: u16 = 0x0021;
 const T_KEYFRAME_REQUEST: u16 = 0x0022;
 const T_FLOOR: u16 = 0x0023;
 const T_LATENCY: u16 = 0x0024;
+const T_RATE_SCALE: u16 = 0x0025;
 const T_BYE: u16 = 0x0030;
 
 /// Why the server refused a connection.
@@ -188,6 +189,11 @@ pub enum Message {
     },
     /// Server to driver: recent picture latency, for the performance panel.
     Latency(Latency),
+    /// Server to driver: the share of the requested video bit rate that may be used, in percent
+    /// (10 to 100). Sent when the network or the headset cannot keep up.
+    RateScale {
+        percent: u16,
+    },
     Bye,
 }
 
@@ -205,6 +211,7 @@ impl std::fmt::Debug for Message {
             Message::Status(s) => write!(f, "Status({s:?})"),
             Message::KeyframeRequest => f.write_str("KeyframeRequest"),
             Message::Floor { y_m } => write!(f, "Floor {{ y_m: {y_m} }}"),
+            Message::RateScale { percent } => write!(f, "RateScale {{ percent: {percent} }}"),
             Message::Latency(l) => write!(f, "{l:?}"),
             Message::Bye => f.write_str("Bye"),
         }
@@ -365,6 +372,14 @@ impl Message {
                 }
                 w.f32(*y_m);
                 T_FLOOR
+            }
+            Message::RateScale { percent } => {
+                if !(10..=100).contains(percent) {
+                    return Err(invalid("rate scale out of range"));
+                }
+                w.u16(*percent);
+                w.u16(0);
+                T_RATE_SCALE
             }
             Message::Latency(l) => {
                 for v in [
@@ -643,6 +658,13 @@ pub fn decode_body(ty: u16, body: &[u8]) -> Result<Message, ProtoError> {
             }
             Message::Floor { y_m }
         }
+        T_RATE_SCALE => {
+            let percent = r.u16()?;
+            if !(10..=100).contains(&percent) || r.u16()? != 0 {
+                return Err(invalid("rate scale out of range"));
+            }
+            Message::RateScale { percent }
+        }
         T_LATENCY => Message::Latency(Latency {
             samples: r.u32()?,
             total_p50_us: r.u32()?,
@@ -791,6 +813,7 @@ mod tests {
             Message::Status(LinkState::Streaming),
             Message::KeyframeRequest,
             Message::Floor { y_m: -0.621 },
+            Message::RateScale { percent: 35 },
             Message::Frame(Frame {
                 frame_id: 79,
                 keyframe: false,
@@ -864,6 +887,11 @@ mod tests {
             hex(&Message::Floor { y_m: 1.5 }.encode().unwrap()),
             "08000000230000000000c03f"
         );
+        assert_eq!(
+            hex(&Message::RateScale { percent: 60 }.encode().unwrap()),
+            "08000000250000003c000000"
+        );
+        assert!(Message::RateScale { percent: 5 }.encode().is_err());
         assert!(Message::Floor { y_m: f32::NAN }.encode().is_err());
         assert!(Message::Floor { y_m: 99.0 }.encode().is_err());
         let frame = Message::Frame(Frame {

@@ -80,6 +80,12 @@ pub struct SessionArgs {
     /// 2064x2208). Each side 640 to 4096; larger pictures take the GPU longer to encode.
     #[arg(long, requires = "driver_link", value_parser = parse_eye_size)]
     pub eye_size: Option<(u32, u32)>,
+    /// With --driver-link: spread the picture's pixels evenly over the viewing angle instead of
+    /// the flat projection, which gives the edges far more pixels than the centre. The driver
+    /// and the headset's mesh are changed together. Unverified on a headset: try it, and leave
+    /// it off if the picture looks wrong.
+    #[arg(long, requires = "driver_link")]
+    pub angular_mapping: bool,
     /// Take pictures from the SteamVR driver over the local link instead of a test source.
     #[arg(long, conflicts_with_all = ["test_image", "test_pattern"])]
     pub driver_link: bool,

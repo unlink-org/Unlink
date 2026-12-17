@@ -287,6 +287,69 @@ mod tests {
         assert_eq!(strip(a), g);
     }
 
+    /// Uncompressed wire name, e.g. `_tcp.local` -> `[4]_tcp[5]local[0]`.
+    fn wire_name(name: &str) -> Vec<u8> {
+        let mut v = Vec::new();
+        for label in name.split('.') {
+            v.push(label.len() as u8);
+            v.extend_from_slice(label.as_bytes());
+        }
+        v.push(0);
+        v
+    }
+
+    /// Raw query packet: header with the given section counts, then `body`.
+    fn raw_packet(qd: u16, an: u16, ar: u16, body: &[u8]) -> Vec<u8> {
+        let mut p = vec![0, 0, 0, 0];
+        for n in [qd, an, 0, ar] {
+            p.extend_from_slice(&n.to_be_bytes());
+        }
+        p.extend_from_slice(body);
+        p
+    }
+
+    /// Regression guard: PTR queries for the v2 service are answered whether or not
+    /// they carry the QU bit, ask alongside another question, include an EDNS OPT
+    /// record, or carry known answers with compressed names.
+    #[test]
+    fn realistic_v2_query_shapes_are_answered() {
+        let r = responder();
+        let v2 = wire_name(SERVICE_V2);
+        let mut cases: Vec<(&str, Vec<u8>)> = vec![];
+        // Plain PTR query.
+        let mut plain = v2.clone();
+        plain.extend_from_slice(&[0, 12, 0, 1]);
+        cases.push(("plain", raw_packet(1, 0, 0, &plain)));
+        // QU bit (unicast-response requested) in the class.
+        let mut qu = v2.clone();
+        qu.extend_from_slice(&[0, 12, 0x80, 1]);
+        cases.push(("qu", raw_packet(1, 0, 0, &qu)));
+        // Two questions: v2, then the legacy name with its suffix compressed to offset 28.
+        let mut two = v2.clone();
+        two.extend_from_slice(&[0, 12, 0, 1]);
+        two.extend_from_slice(&[
+            12, b'_', b'o', b'c', b'u', b'l', b'u', b's', b'a', b'l', b'_', b's', b'p',
+        ]);
+        two.extend_from_slice(&[0xc0, 28, 0, 12, 0, 1]);
+        cases.push(("two-questions", raw_packet(2, 0, 0, &two)));
+        // EDNS OPT pseudo-record in the additional section.
+        let mut opt = plain.clone();
+        opt.extend_from_slice(&[0, 0, 41, 0x04, 0xd0, 0, 0, 0, 0, 0, 0]);
+        cases.push(("opt", raw_packet(1, 0, 1, &opt)));
+        // Known-answer PTR in the answer section, name and rdata compressed.
+        let mut known = plain.clone();
+        known.extend_from_slice(&[0xc0, 12, 0, 12, 0, 1, 0, 0, 0x11, 0x94, 0, 9, 6]);
+        known.extend_from_slice(b"Unlink");
+        known.extend_from_slice(&[0xc0, 12]);
+        cases.push(("known-answer", raw_packet(1, 1, 0, &known)));
+        for (label, pkt) in cases {
+            assert!(
+                r.handle(&pkt).is_some(),
+                "{label}: query not answered: {pkt:02x?}"
+            );
+        }
+    }
+
     #[test]
     fn advertises_only_fixed_names() {
         let bytes = String::from_utf8_lossy(&responder().announce().unwrap()).to_string();

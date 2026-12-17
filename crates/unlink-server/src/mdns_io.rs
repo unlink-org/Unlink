@@ -97,10 +97,16 @@ pub fn serve(
         while !stop.load(Ordering::Relaxed) {
             if let Some(n) = net.recv(&mut buf)? {
                 tracing::debug!(len = n, "mDNS packet received");
-                if let Some(reply) = responder.handle(&buf[..n]) {
-                    net.send(&reply)?;
-                    stats.queries_answered += 1;
-                    tracing::debug!("mDNS query answered");
+                match responder.handle(&buf[..n]) {
+                    Some(reply) => {
+                        net.send(&reply)?;
+                        stats.queries_answered += 1;
+                        tracing::debug!("mDNS query answered");
+                    }
+                    // Lengths and counts only: the packet may name other devices' hosts.
+                    None => {
+                        tracing::debug!(len = n, "mDNS packet not answered (not an Air Link query)")
+                    }
                 }
             }
         }

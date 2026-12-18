@@ -249,6 +249,9 @@ pub fn install_driver(dir: &Path) -> Result<String, String> {
     }
     let dir = std::path::absolute(dir).map_err(|e| e.to_string())?;
     let facts = machine_facts()?;
+    if !facts.unlink_drivers.is_empty() {
+        return Ok("The Unlink driver is already registered.".into());
+    }
     let Some(runtime) = facts.steamvr.first() else {
         return Err(
             "SteamVR was not found; install it from Steam, start it once, then try again".into(),
@@ -260,6 +263,29 @@ pub fn install_driver(dir: &Path) -> Result<String, String> {
         code => Err(format!(
             "vrpathreg failed (code {code}); the driver is not registered"
         )),
+    }
+}
+
+/// Removes the registration of the driver in `dir` (the uninstaller calls this). Nothing to do,
+/// and no error, when SteamVR is not installed.
+pub fn remove_driver(dir: &Path) -> Result<String, String> {
+    if !cfg!(windows) {
+        return Ok("nothing to remove".into());
+    }
+    let facts = machine_facts()?;
+    let Some(runtime) = facts.steamvr.first() else {
+        return Ok("SteamVR is not installed; nothing to remove".into());
+    };
+    let dir = std::path::absolute(dir).map_err(|e| e.to_string())?;
+    let status = Command::new(runtime.join("bin").join("win64").join("vrpathreg.exe"))
+        .arg("removedriver")
+        .arg(&dir)
+        .status()
+        .map_err(|e| e.to_string())?;
+    if status.success() {
+        Ok("The Unlink driver registration was removed.".into())
+    } else {
+        Err(format!("vrpathreg failed ({status})"))
     }
 }
 

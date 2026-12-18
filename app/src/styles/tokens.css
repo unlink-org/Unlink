@@ -1,0 +1,45 @@
+/* Design tokens taken from the Unlink frames. All lengths are in design
+   pixels (1728 x 1117 frame); the stage scales them to the window. */
+:root {
+  --font: "Inter", system-ui, sans-serif;
+
+  --text: rgba(255, 255, 255, 0.9);
+  --text-strong: #ffffff;
+  --text-body: #c2c7cf;
+  --text-muted: #a6adb8;
+  --text-caption: rgba(255, 255, 255, 0.7);
+  --text-on-light: #272727;
+
+  --surface-dark: #272727;
+  --surface-light: rgba(255, 255, 255, 0.9);
+  --surface-subtle: rgba(255, 255, 255, 0.05);
+  --surface-badge: rgba(39, 39, 39, 0.9);
+  --surface-input: rgba(0, 0, 0, 0.15);
+  --surface-track: rgba(0, 0, 0, 0.1);
+  --border-subtle: rgba(255, 255, 255, 0.1);
+  --toggle-off: rgba(255, 255, 255, 0.15);
+  --toggle-on: #000000;
+  --dot-idle: rgba(255, 255, 255, 0.3);
+  --scrim: rgba(0, 0, 0, 0.64);
+
+  --gradient-panel: linear-gradient(180deg, rgb(65, 65, 65) 0%, rgb(39, 39, 39) 100%);
+  --gradient-hero-scrim: linear-gradient(180deg, rgba(0, 0, 0, 0) 0%, rgba(0, 0, 0, 1) 84%);
+  --gradient-tile-scrim: linear-gradient(180deg, rgba(0, 0, 0, 0) 0%, rgba(0, 0, 0, 1) 100%);
+
+  --shadow-beveled: inset -1px -1px 1px 0 rgba(0, 0, 0, 0.1),
+    inset 1px 1px 1px 0 rgba(255, 255, 255, 0.1);
+  --shadow-punched: 0 1px 1px 0 rgba(255, 255, 255, 0.1), inset 0 1px 1px 0 rgba(0, 0, 0, 0.1);
+  --shadow-handle: 0 1px 1px 0 rgba(39, 39, 39, 0.1);
+  --shadow-progress: 1px 0 1px 0 rgba(39, 39, 39, 0.1);
+
+  --radius-pill: 1000px;
+  --radius-tile: 8px;
+  --radius-panel: 16px;
+  --radius-pairing: 20px;
+  --radius-dialog: 24px;
+  --radius-hero: 32px;
+
+  --ease: cubic-bezier(0.22, 1, 0.36, 1);
+  --t-fast: 150ms;
+  --t-base: 200ms;
+}

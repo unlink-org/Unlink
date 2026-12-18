@@ -244,15 +244,10 @@ impl std::fmt::Debug for Video {
     }
 }
 
-/// Set (before a session starts) when the SteamVR driver produces an angle-linear picture
-/// (`--angular-mapping`): the mesh then maps it back to the flat field of view named in the
-/// metadata. A process-wide switch because it is a startup option of the whole run.
-pub static ANGULAR_PICTURE: std::sync::atomic::AtomicBool =
-    std::sync::atomic::AtomicBool::new(false);
-/// Half field of view of the SteamVR picture as tangents (the driver's `GetProjectionRaw`,
-/// overscan included; equal to [`FrameInfo::STEAMVR_FOV`]).
-const STEAMVR_HALF_TANGENT_X: f32 = FrameInfo::STEAMVR_FOV[0];
-const STEAMVR_HALF_TANGENT_Y: f32 = FrameInfo::STEAMVR_FOV[2];
+/// Centre sharpness of the SteamVR picture in percent, negative for the inverse mesh (see
+/// `media::rectify_mesh_frames_warped`); set before a session starts, from `--sharp-centre`. A
+/// process-wide value because it is a startup option of the whole run.
+pub static CENTRE_BIAS_PERCENT: std::sync::atomic::AtomicI32 = std::sync::atomic::AtomicI32::new(0);
 
 /// Video to send: the media key (from this run's pairing), the pictures and the frame rate.
 #[derive(Debug)]
@@ -1318,9 +1313,7 @@ impl ControlSession {
                 w,
                 h,
                 media::MESH_ID,
-                ANGULAR_PICTURE
-                    .load(std::sync::atomic::Ordering::Relaxed)
-                    .then_some((STEAMVR_HALF_TANGENT_X, STEAMVR_HALF_TANGENT_Y)),
+                CENTRE_BIAS_PERCENT.load(std::sync::atomic::Ordering::Relaxed) as f32 / 100.0,
             )
         } else {
             Ok(Vec::new())

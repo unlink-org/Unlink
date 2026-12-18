@@ -228,6 +228,81 @@ impl System for Windows {
     }
 }
 
+/// What this PC has, for a front end. Windows only: elsewhere nothing is detected (the SteamVR
+/// driver is Windows-only for now), which is reported as such, never as success.
+pub fn machine_facts() -> Result<Facts, String> {
+    if cfg!(windows) {
+        Windows.probe().and_then(|o| doctor::parse(&o))
+    } else {
+        Ok(Facts::default())
+    }
+}
+
+/// Registers the Unlink SteamVR driver found in `dir` (a folder with `driver.vrdrivermanifest`),
+/// the same action as `unlink setup`, without asking on a console: the caller has asked the user.
+pub fn install_driver(dir: &Path) -> Result<String, String> {
+    if !cfg!(windows) {
+        return Err("the SteamVR driver is only available for Windows so far".into());
+    }
+    if !is_unlink_driver_dir(dir) {
+        return Err("the driver files are missing from this installation".into());
+    }
+    let dir = std::path::absolute(dir).map_err(|e| e.to_string())?;
+    let facts = machine_facts()?;
+    let Some(runtime) = facts.steamvr.first() else {
+        return Err(
+            "SteamVR was not found; install it from Steam, start it once, then try again".into(),
+        );
+    };
+    let vrpathreg = runtime.join("bin").join("win64").join("vrpathreg.exe");
+    match Windows.register_driver(&vrpathreg, &dir)? {
+        0 => Ok("The Unlink driver is registered. Restart SteamVR if it is open.".into()),
+        code => Err(format!(
+            "vrpathreg failed (code {code}); the driver is not registered"
+        )),
+    }
+}
+
+/// Name of the Windows Firewall rule the installer adds.
+pub const FIREWALL_RULE: &str = "Unlink";
+
+/// Whether the inbound firewall rule exists (readable without administrator rights).
+pub fn firewall_rule_exists() -> bool {
+    if !cfg!(windows) {
+        return true;
+    }
+    Command::new("netsh")
+        .args(["advfirewall", "firewall", "show", "rule"])
+        .arg(format!("name={FIREWALL_RULE}"))
+        .output()
+        .is_ok_and(|o| o.status.success())
+}
+
+/// Adds an inbound allow rule for `exe` on private networks. Windows asks the user for permission
+/// (the elevation prompt) because the rule needs administrator rights.
+pub fn add_firewall_rule(exe: &Path) -> Result<(), String> {
+    if !cfg!(windows) {
+        return Ok(());
+    }
+    let program = exe.display().to_string();
+    if program.contains('\'') || program.contains('"') {
+        return Err("the program path contains a character that cannot be used here".into());
+    }
+    let args = format!(
+        "advfirewall firewall add rule name={FIREWALL_RULE} dir=in action=allow program=\"{program}\" enable=yes profile=private,domain protocol=any"
+    );
+    let script = format!(
+        "$p = Start-Process -FilePath netsh -ArgumentList '{}' -Verb RunAs -Wait -PassThru; exit $p.ExitCode",
+        args.replace('\'', "''")
+    );
+    let status = powershell(&script).status().map_err(|e| e.to_string())?;
+    if status.success() && firewall_rule_exists() {
+        Ok(())
+    } else {
+        Err("the firewall rule was not added (the permission prompt may have been declined)".into())
+    }
+}
+
 /// `unlink doctor`.
 pub fn doctor_command(
     pairing: Result<bool, String>,

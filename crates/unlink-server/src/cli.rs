@@ -36,6 +36,35 @@ impl LogLevel {
     }
 }
 
+impl SessionArgs {
+    /// The options a front end starts from: the SteamVR driver link, headset audio with the
+    /// microphone, the headset's floor, and the stream settings left to the caller.
+    pub fn for_app() -> Self {
+        Self {
+            address: None,
+            port: 0,
+            launch_port: 52161,
+            test_image: None,
+            test_pattern: false,
+            ffmpeg: None,
+            codec: "hevc_nvenc".into(),
+            bitrate_mbps: 20,
+            fps: 30,
+            refresh_hz: 90,
+            video_mbps: None,
+            eye_size: None,
+            sharp_centre: None,
+            driver_link: true,
+            audio: false,
+            no_mic: false,
+            keep_default_devices: false,
+            floor: true,
+            test_tone: false,
+            show_tracking: false,
+        }
+    }
+}
+
 /// Options shared by `pair` and `run`.
 #[derive(Debug, clap::Args, PartialEq, Eq)]
 pub struct SessionArgs {
@@ -80,12 +109,13 @@ pub struct SessionArgs {
     /// 2064x2208). Each side 640 to 4096; larger pictures take the GPU longer to encode.
     #[arg(long, requires = "driver_link", value_parser = parse_eye_size)]
     pub eye_size: Option<(u32, u32)>,
-    /// With --driver-link: spread the picture's pixels evenly over the viewing angle instead of
-    /// the flat projection, which gives the edges far more pixels than the centre. The driver
-    /// and the headset's mesh are changed together. Unverified on a headset: try it, and leave
-    /// it off if the picture looks wrong.
-    #[arg(long, requires = "driver_link")]
-    pub angular_mapping: bool,
+    /// With --driver-link: give the picture's centre more pixels than its edges, by this many
+    /// percent (1 to 100; a flat projection gives the edges the most). The driver resamples and
+    /// the headset's mesh undoes it. A negative value reverses the mesh only, to test which way
+    /// the headset reads it. Costs the game up to 35% more render pixels per side. Unverified on a
+    /// headset.
+    #[arg(long, requires = "driver_link", value_parser = clap::value_parser!(i32).range(-100..=100), allow_negative_numbers = true)]
+    pub sharp_centre: Option<i32>,
     /// Take pictures from the SteamVR driver over the local link instead of a test source.
     #[arg(long, conflicts_with_all = ["test_image", "test_pattern"])]
     pub driver_link: bool,

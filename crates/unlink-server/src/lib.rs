@@ -18,6 +18,7 @@ pub mod doctor;
 pub mod driver_feed;
 pub mod driver_link_io;
 pub mod encoder;
+pub mod engine;
 pub mod identity;
 pub mod latency;
 pub mod launch_io;

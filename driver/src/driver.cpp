@@ -8,6 +8,7 @@
 
 #include <atomic>
 #include <chrono>
+#include <algorithm>
 #include <cmath>
 #include <cstdio>
 #include <cstring>
@@ -46,10 +47,23 @@ uint32_t g_fps = 72;
 // Time from SteamVR's idea of the display moment to light reaching the eyes: our encode, the
 // network, the headset's decode. SteamVR extrapolates the controllers that far ahead (milliseconds).
 float g_photon_ms = 25.f;
-// The picture's pixels are spread evenly over the viewing angle (set by the server's
-// --angular-mapping): the flat projection has far more pixels per degree at the edges than at the
-// centre. The server's mesh maps it back.
-bool g_angular = false;
+// How much more of the picture the centre gets than the edges (0 to 1; the server's
+// --sharp-centre). A flat projection gives the edges the most pixels per degree. The server's mesh
+// puts the resampled picture back; both use the same function (media::centre_bias_to_display).
+float g_bias = 0.f;
+float bias_to_display(float t, float strength) {
+    const float a = 1.f - 0.6f * strength;
+    const float s = 2.f * t - 1.f;
+    return (a * s + (1.f - a) * s * s * s + 1.f) / 2.f;
+}
+float display_to_bias(float x, float strength) {
+    float lo = 0.f, hi = 1.f;
+    for (int i = 0; i < 40; ++i) {
+        const float mid = (lo + hi) / 2.f;
+        (bias_to_display(mid, strength) < x ? lo : hi) = mid;
+    }
+    return (lo + hi) / 2.f;
+}
 uint32_t g_eye_w = 960;
 uint32_t g_eye_h = 1088;
 
@@ -67,12 +81,12 @@ public:
     void GetRecommendedRenderTargetSize(uint32_t* w, uint32_t* h) override {
         *w = g_eye_w;
         *h = g_eye_h;
-        if (g_angular) {
-            // The centre of the picture is sampled from a flat render, which has its fewest pixels
-            // there; rendering larger (1.3 by 1.15) gives the centre about the same pixels per
-            // degree it has in the picture. Costs the game about 1.5 times the pixels.
-            *w = uint32_t(g_eye_w * 1.3f + 8) / 16 * 16;
-            *h = uint32_t(g_eye_h * 1.15f + 8) / 16 * 16;
+        if (g_bias > 0.f) {
+            // The centre is read from a render that has its pixels spread flat; rendering a little
+            // larger keeps the centre from being under-sampled. Costs the game up to 1.35 per side.
+            const float scale = 1.f + 0.35f * g_bias;
+            *w = uint32_t(g_eye_w * scale + 8) / 16 * 16;
+            *h = uint32_t(g_eye_h * scale + 8) / 16 * 16;
         }
     }
     void GetEyeOutputViewport(vr::EVREye eye, uint32_t* x, uint32_t* y, uint32_t* w, uint32_t* h) override {
@@ -94,21 +108,12 @@ public:
     }
     void GetProjectionRaw(vr::EVREye, float* l, float* r, float* t, float* b) override { projection(l, r, t, b); }
     // `u`, `v` is a point of the picture the headset gets; the result is where in the eye's
-    // rendered image it comes from. Flat projection: the same point. Angle-linear: the point whose
-    // viewing angle is that fraction of the field of view (see media::angular_to_tangent).
+    // rendered image it comes from. Flat projection: the same point. With a sharper centre the
+    // picture's centre covers less of the render (media::centre_bias_to_display).
     vr::DistortionCoordinates_t ComputeDistortion(vr::EVREye, float u, float v) override {
         vr::DistortionCoordinates_t out{};
-        float su = u, sv = v;
-        if (g_angular) {
-            float l, r, t, b;
-            projection(&l, &r, &t, &b);
-            const auto source = [](float x, float lo, float hi) {
-                const float angle = std::atan(lo) + x * (std::atan(hi) - std::atan(lo));
-                return (std::tan(angle) - lo) / (hi - lo);
-            };
-            su = source(u, l, r);
-            sv = source(v, t, b);
-        }
+        const float su = g_bias > 0.f ? bias_to_display(u, g_bias) : u;
+        const float sv = g_bias > 0.f ? bias_to_display(v, g_bias) : v;
         for (auto* channel : {out.rfRed, out.rfGreen, out.rfBlue}) {
             channel[0] = su;
             channel[1] = sv;
@@ -118,14 +123,9 @@ public:
     bool ComputeInverseDistortion(vr::HmdVector2_t* out, vr::EVREye, uint32_t, float u, float v) override {
         out->v[0] = u;
         out->v[1] = v;
-        if (g_angular) {
-            float l, r, t, b;
-            projection(&l, &r, &t, &b);
-            const auto picture = [](float x, float lo, float hi) {
-                return (std::atan(lo + x * (hi - lo)) - std::atan(lo)) / (std::atan(hi) - std::atan(lo));
-            };
-            out->v[0] = picture(u, l, r);
-            out->v[1] = picture(v, t, b);
+        if (g_bias > 0.f) {
+            out->v[0] = display_to_bias(u, g_bias);
+            out->v[1] = display_to_bias(v, g_bias);
         }
         return true;
     }
@@ -366,8 +366,8 @@ public:
             const int hint = ulnk::link::server_hint(key);
             return hint >= 0 ? hint : int(vr::VRSettings()->GetInt32("driver_unlink", key));
         };
-        g_angular = ulnk::link::server_hint("warp") == 1;
-        if (g_angular) log("Unlink picture: pixels spread evenly over the viewing angle.");
+        g_bias = float(std::clamp(ulnk::link::server_hint("centre_bias"), 0, 100)) / 100.f;
+        if (g_bias > 0.f) log("Unlink picture: the centre gets more pixels than the edges.");
         uint32_t fps = uint32_t(option("fps"));
         if (fps < 30 || fps > 144) fps = 72;
         uint32_t mbps = uint32_t(option("bitrate_mbps"));

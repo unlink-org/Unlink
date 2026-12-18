@@ -253,27 +253,44 @@ pub fn rectify_mesh_frames(
     height: u32,
     mesh_id: u32,
 ) -> Result<Vec<Frame>, ProtoError> {
-    rectify_mesh_frames_warped(width, height, mesh_id, None)
+    rectify_mesh_frames_warped(width, height, mesh_id, 0.0)
 }
 
-/// Where a point of the picture lies in the eye's field of view, for a picture whose pixels are
-/// spread evenly over the viewing *angle* instead of over the tangent of the angle (the flat
-/// projection SteamVR renders, which packs far more pixels into the edges than the centre).
-/// `fov_tangents` is the half field of view as (horizontal, vertical) tangents. `t` runs 0 to 1
-/// across the picture; the result runs 0 to 1 across the field of view.
-pub fn angular_to_tangent(t: f32, half_tangent: f32) -> f32 {
-    let half_angle = half_tangent.atan();
-    let angle = (2.0 * t - 1.0) * half_angle;
-    (angle.tan() / half_tangent + 1.0) / 2.0
+/// Where a point of the picture lies on the eye's display when the picture gives its centre more
+/// pixels than its edges. `t` runs 0 to 1 across the picture; the result runs 0 to 1 across the
+/// display. The shape is `x = a*s + (1-a)*s^3` on `s = 2t - 1`, with `a = 1 - 0.6 * strength`
+/// (`strength` 0 to 1): the picture's centre then covers a smaller part of the display and so is
+/// sampled more finely. `strength` 0 is the identity. The SteamVR driver resamples with the same
+/// function (`ComputeDistortion`), so the picture is correct once the mesh puts it back.
+pub fn centre_bias_to_display(t: f32, strength: f32) -> f32 {
+    let a = 1.0 - 0.6 * strength.clamp(0.0, 1.0);
+    let s = 2.0 * t - 1.0;
+    (a * s + (1.0 - a) * s * s * s + 1.0) / 2.0
 }
 
-/// [`rectify_mesh_frames`], optionally for an angle-linear picture (see [`angular_to_tangent`];
-/// the SteamVR driver produces it with the same field of view). Unverified on a headset.
+/// The inverse of [`centre_bias_to_display`] (bisection: the function is increasing).
+pub fn display_to_centre_bias(x: f32, strength: f32) -> f32 {
+    let (mut lo, mut hi) = (0.0_f32, 1.0_f32);
+    for _ in 0..40 {
+        let mid = (lo + hi) / 2.0;
+        if centre_bias_to_display(mid, strength) < x {
+            lo = mid;
+        } else {
+            hi = mid;
+        }
+    }
+    (lo + hi) / 2.0
+}
+
+/// [`rectify_mesh_frames`] for a picture that gives its centre more pixels (see
+/// [`centre_bias_to_display`]; the SteamVR driver produces it with the same strength). A negative
+/// strength uses the inverse mapping in the mesh only: a way to test which way a headset reads the
+/// mesh. Unverified on a headset.
 pub fn rectify_mesh_frames_warped(
     width: u32,
     height: u32,
     mesh_id: u32,
-    angular_fov: Option<(f32, f32)>,
+    centre_bias: f32,
 ) -> Result<Vec<Frame>, ProtoError> {
     let eye_vertices = MESH_SIDE * MESH_SIDE;
     let (mut vertices, mut indices) = (Vec::new(), Vec::new());
@@ -284,13 +301,16 @@ pub fn rectify_mesh_frames_warped(
             for col in 0..MESH_SIDE {
                 let u = (eye as f32 + col as f32 / last) / 2.0;
                 // Where the picture point lies on the display; the picture coordinates stay u, v.
-                let (px, py) = match angular_fov {
-                    Some((tx, ty)) => (
-                        (eye as f32 + angular_to_tangent(col as f32 / last, tx)) / 2.0,
-                        angular_to_tangent(v, ty),
-                    ),
-                    None => (u, v),
+                let map = |t: f32| {
+                    if centre_bias > 0.0 {
+                        centre_bias_to_display(t, centre_bias)
+                    } else if centre_bias < 0.0 {
+                        display_to_centre_bias(t, -centre_bias)
+                    } else {
+                        t
+                    }
                 };
+                let (px, py) = ((eye as f32 + map(col as f32 / last)) / 2.0, map(v));
                 for x in [2.0 * px - 1.0, 1.0 - 2.0 * py, u, v] {
                     vertices.extend_from_slice(&x.to_le_bytes());
                 }
@@ -364,20 +384,30 @@ mod tests {
     }
 
     #[test]
-    fn angular_mapping_is_even_in_angle_and_keeps_the_edges_and_centre() {
-        let t = 1.6424_f32;
-        assert!((angular_to_tangent(0.0, t) - 0.0).abs() < 1e-6);
-        assert!((angular_to_tangent(0.5, t) - 0.5).abs() < 1e-6);
-        assert!((angular_to_tangent(1.0, t) - 1.0).abs() < 1e-6);
-        // Half way to the edge in angle is less than half way in tangent: the centre gets
-        // more of the picture than a flat projection gives it.
-        assert!(angular_to_tangent(0.75, t) < 0.75);
+    fn centre_bias_keeps_the_ends_and_centre_and_inverts() {
+        for strength in [0.0_f32, 0.3, 1.0] {
+            assert!((centre_bias_to_display(0.0, strength)).abs() < 1e-6);
+            assert!((centre_bias_to_display(0.5, strength) - 0.5).abs() < 1e-6);
+            assert!((centre_bias_to_display(1.0, strength) - 1.0).abs() < 1e-6);
+            for t in [0.1_f32, 0.35, 0.8] {
+                let back = display_to_centre_bias(centre_bias_to_display(t, strength), strength);
+                assert!((back - t).abs() < 1e-4, "{strength} {t} {back}");
+            }
+        }
+        // The centre of the picture covers less of the display than the edges do.
+        let centre = centre_bias_to_display(0.55, 1.0) - centre_bias_to_display(0.5, 1.0);
+        let edge = centre_bias_to_display(1.0, 1.0) - centre_bias_to_display(0.95, 1.0);
+        assert!(centre < edge);
         let flat = rectify_mesh_frames(1920, 1088, MESH_ID).unwrap();
-        let none = rectify_mesh_frames_warped(1920, 1088, MESH_ID, None).unwrap();
-        let warped = rectify_mesh_frames_warped(1920, 1088, MESH_ID, Some((t, 1.2772))).unwrap();
-        assert_eq!(flat, none);
-        assert_ne!(flat, warped);
-        assert_eq!(flat.len(), warped.len());
+        assert_eq!(
+            flat,
+            rectify_mesh_frames_warped(1920, 1088, MESH_ID, 0.0).unwrap()
+        );
+        let forward = rectify_mesh_frames_warped(1920, 1088, MESH_ID, 0.5).unwrap();
+        let inverse = rectify_mesh_frames_warped(1920, 1088, MESH_ID, -0.5).unwrap();
+        assert_ne!(flat, forward);
+        assert_ne!(forward, inverse);
+        assert_eq!(flat.len(), forward.len());
     }
 
     #[test]

@@ -65,15 +65,41 @@ fn resolve_address(given: Option<std::net::Ipv4Addr>) -> Result<std::net::Ipv4Ad
     }
 }
 
+/// How a front end drives the engine instead of the console: it receives the sender that cancels
+/// and answers the code check, and structured events. See `engine`.
+#[allow(missing_debug_implementations)]
+pub struct Embedded {
+    pub ready: mpsc::Sender<mpsc::Sender<NetEvent>>,
+    pub report: Report,
+}
+
+pub type Report = Arc<dyn Fn(crate::engine::Event) + Send + Sync>;
+
 pub fn pair(opts: &SessionArgs, out: &mut impl Write, err: &mut impl Write) -> u8 {
-    start(Mode::Pair, opts, out, err)
+    start(Mode::Pair, opts, None, out, err)
 }
 
 pub fn run(opts: &SessionArgs, out: &mut impl Write, err: &mut impl Write) -> u8 {
-    start(Mode::Run, opts, out, err)
+    start(Mode::Run, opts, None, out, err)
 }
 
-fn start(mode: Mode, opts: &SessionArgs, out: &mut impl Write, err: &mut impl Write) -> u8 {
+pub fn start_embedded(
+    mode: Mode,
+    opts: &SessionArgs,
+    embedded: &Embedded,
+    out: &mut impl Write,
+    err: &mut impl Write,
+) -> u8 {
+    start(mode, opts, Some(embedded), out, err)
+}
+
+fn start(
+    mode: Mode,
+    opts: &SessionArgs,
+    embedded: Option<&Embedded>,
+    out: &mut impl Write,
+    err: &mut impl Write,
+) -> u8 {
     if ![72, 80, 90, 120].contains(&opts.refresh_hz) {
         let _ = writeln!(err, "error: --refresh-hz must be 72, 80, 90 or 120.");
         return EXIT_INVALID_INPUT;
@@ -96,7 +122,7 @@ fn start(mode: Mode, opts: &SessionArgs, out: &mut impl Write, err: &mut impl Wr
         );
         return EXIT_INVALID_INPUT;
     }
-    match serve_all(mode, opts, out) {
+    match serve_all(mode, opts, embedded, out) {
         Ok(code) => code,
         Err(msg) => {
             let _ = writeln!(err, "error: {msg}");
@@ -125,6 +151,21 @@ struct Context {
     tone: bool,
     audio: Option<std::sync::Mutex<crate::audio_system::AudioSetup>>,
     show_tracking: bool,
+    embedded: Option<Report>,
+}
+
+fn report(embedded: Option<&Embedded>, event: crate::engine::Event) {
+    if let Some(e) = embedded {
+        (e.report)(event);
+    }
+}
+
+impl Context {
+    fn emit(&self, event: crate::engine::Event) {
+        if let Some(r) = &self.embedded {
+            r(event);
+        }
+    }
 }
 
 /// The picture source chosen on the command line, living for the whole run.
@@ -250,9 +291,11 @@ fn driver_hints(opts: &SessionArgs) -> String {
     if let Some(mbps) = opts.video_mbps {
         hints += &format!("bitrate_mbps={mbps}\n");
     }
-    if opts.angular_mapping {
-        hints += "warp=1\n";
-        crate::control_session::ANGULAR_PICTURE.store(true, std::sync::atomic::Ordering::Relaxed);
+    if let Some(percent) = opts.sharp_centre {
+        // The driver always resamples forwards; a negative value only reverses the mesh.
+        hints += &format!("centre_bias={}\n", percent.abs());
+        crate::control_session::CENTRE_BIAS_PERCENT
+            .store(percent, std::sync::atomic::Ordering::Relaxed);
     }
     if let Some((w, h)) = opts.eye_size {
         hints += &format!("eye_width={w}\neye_height={h}\n");
@@ -260,7 +303,12 @@ fn driver_hints(opts: &SessionArgs) -> String {
     hints
 }
 
-fn serve_all(mode: Mode, opts: &SessionArgs, out: &mut impl Write) -> Result<u8, String> {
+fn serve_all(
+    mode: Mode,
+    opts: &SessionArgs,
+    embedded: Option<&Embedded>,
+    out: &mut impl Write,
+) -> Result<u8, String> {
     let address = resolve_address(opts.address)?;
     let (port, launch_port) = (opts.port, opts.launch_port);
     let video = load_source(opts, out)?;
@@ -310,14 +358,17 @@ fn serve_all(mode: Mode, opts: &SessionArgs, out: &mut impl Write) -> Result<u8,
     };
 
     let (tx, rx) = mpsc::channel();
-    {
+    if let Some(e) = embedded {
+        // The front end cancels and answers the code check through this sender.
+        let _ = e.ready.send(tx.clone());
+    } else {
         let tx = tx.clone();
         ctrlc::set_handler(move || {
             let _ = tx.send(NetEvent::Cancel);
         })
         .map_err(|e| format!("cannot install the interrupt handler: {e}"))?;
     }
-    {
+    if embedded.is_none() {
         // Also in run mode: a changed headset certificate falls back to the code check.
         let tx = tx.clone();
         std::thread::spawn(move || {
@@ -334,6 +385,7 @@ fn serve_all(mode: Mode, opts: &SessionArgs, out: &mut impl Write) -> Result<u8,
         });
     }
 
+    report(embedded, crate::engine::Event::Waiting);
     let _ = writeln!(
         out,
         "Waiting for a headset. On the headset, open the Link / Air Link screen and choose this PC (\"Unlink\"). Press Ctrl-C to stop."
@@ -377,6 +429,7 @@ fn serve_all(mode: Mode, opts: &SessionArgs, out: &mut impl Write) -> Result<u8,
         audio,
         tone: opts.test_tone,
         show_tracking: opts.show_tracking,
+        embedded: embedded.map(|e| Arc::clone(&e.report)),
     };
     let result = match mode {
         Mode::Pair => match attempt(&ctx, mode, out)? {
@@ -471,6 +524,10 @@ fn attempt(ctx: &Context, mode: Mode, out: &mut impl Write) -> Result<Attempt, S
             );
         }
         Notice::ShowCode(code) if mode == Mode::Run && !relaxed => {
+            ctx.emit(crate::engine::Event::Code {
+                code: code.reveal().to_string(),
+                auto: true,
+            });
             // The headset's certificate already matched the stored trust record, so the code
             // check (which guards against an unknown party) adds nothing here.
             let _ = writeln!(
@@ -481,6 +538,10 @@ fn attempt(ctx: &Context, mode: Mode, out: &mut impl Write) -> Result<Attempt, S
             let _ = ctx.tx.send(NetEvent::UserConfirmed);
         }
         Notice::ShowCode(code) => {
+            ctx.emit(crate::engine::Event::Code {
+                code: code.reveal().to_string(),
+                auto: false,
+            });
             let _ = writeln!(
                 out,
                 "Confirm this code matches the one on the headset: {}\nType y and Enter if it matches, n if it does not.",
@@ -510,6 +571,9 @@ fn attempt(ctx: &Context, mode: Mode, out: &mut impl Write) -> Result<Attempt, S
                     record.short_fingerprint()
                 );
             }
+            ctx.emit(crate::engine::Event::Paired {
+                id: record.short_fingerprint(),
+            });
             let _ = writeln!(
                 out,
                 "Waiting for the headset's launch connection (streaming is not implemented yet). Press Ctrl-C to stop."
@@ -549,8 +613,10 @@ fn attempt(ctx: &Context, mode: Mode, out: &mut impl Write) -> Result<Attempt, S
                 },
                 ctx.audio.as_ref(),
                 ctx.show_tracking,
+                ctx.embedded.as_ref(),
                 out,
             );
+            ctx.emit(crate::engine::Event::Disconnected);
             if let Some(a) = &ctx.audio {
                 lock_audio(a).disconnected();
             }
@@ -603,6 +669,7 @@ fn serve_launch(
     feed: Option<&DriverFeed>,
     audio: Option<&std::sync::Mutex<crate::audio_system::AudioSetup>>,
     show_tracking: bool,
+    embedded: Option<&Report>,
     out: &mut impl Write,
 ) -> bool {
     use crate::control_session::{Failure, Notice, Stage, Timeouts};
@@ -631,6 +698,9 @@ fn serve_launch(
             }
             Notice::Tracking(_) | Notice::PictureSent(_) | Notice::LinkDelay { .. } => {}
             Notice::Reached(s) => {
+                if let (Stage::Established, Some(r)) = (s, embedded) {
+                    r(crate::engine::Event::Streaming);
+                }
                 let _ = writeln!(o, "Launch: {}.", s.describe());
                 if let (Stage::Established, Some(a)) = (s, audio) {
                     if let Err(e) = lock_audio(a).connected() {
